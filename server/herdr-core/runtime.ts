@@ -161,6 +161,7 @@ export function coreEnvironmentSettled(): Promise<void> {
 }
 /** the PATH the login shell gives this PC's terminals, where it differs from this server's: what an agent started in one finds */
 export function terminalPath(): string | undefined { return terminalEnvironment["PATH"]; }
+export async function coreTerminalEnv(): Promise<Record<string, string>> { return { ...terminalEnvironment }; }
 
 let connection: HcConnection | null = null;
 
