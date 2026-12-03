@@ -77,10 +77,10 @@ describe("the built-in browser as an agent's browser tool", () => {
     };
     const on = await run(true);
     expect(on?.browserDoor?.url).toBe(ENDPOINT);
-    expect(on?.args).toContain("--mcp-config");
+    expect(on?.args?.some((arg) => arg.includes("ovis-browser"))).toBe(true);
     const off = await run(false);
     expect(off?.browserDoor).toBeUndefined();
-    expect(off?.args).not.toContain("--mcp-config");
+    expect(off?.args?.some((arg) => arg.includes("ovis-browser"))).toBe(false);
   });
 
   it("gives a pane's agent Playwright MCP on the app's endpoint with its own token file, and takes the token back when the pane goes", () => {
