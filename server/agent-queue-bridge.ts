@@ -15,6 +15,7 @@ import { userHome } from "./user-home.ts";
 import type { ServerContext } from "./dispatch.ts";
 
 export const DEFAULT_AGENT_QUEUE_URL = "http://127.0.0.1:7318";
+export const DEFAULT_LAUNCH_TIMEOUT_MS = 75_000;
 const DEFAULT_RECONNECT_MS = 250;
 const MAX_RECONNECT_MS = 10_000;
 
@@ -27,6 +28,7 @@ export interface AgentQueueBridgeOptions {
   openTab?: (folder: string, title?: string | null) => Promise<string>;
   launchAgent?: typeof agentLaunch;
   reconnectMs?: number;
+  launchTimeoutMs?: number;
 }
 
 export interface AgentQueueBridgeLike {
@@ -156,8 +158,10 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
   private readonly openTab: (folder: string, title?: string | null) => Promise<string>;
   private readonly launchAgentFn: typeof agentLaunch;
   private readonly reconnectMs: number;
+  private readonly launchTimeoutMs: number;
   private readonly listeners = new Set<(queue: QueueSnapshot) => void>();
   private readonly controllers = new Set<AbortController>();
+  private readonly launchCancels = new Set<() => void>();
   private readonly paneStates = new Map<string, PaneSyncState>();
   private readonly lastSentStatus = new Map<string, string>();
   private readonly activeQueuePanes = new Set<string>();
@@ -178,6 +182,7 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
     this.openTab = options.openTab ?? openQueueTab;
     this.launchAgentFn = options.launchAgent ?? agentLaunch;
     this.reconnectMs = options.reconnectMs ?? DEFAULT_RECONNECT_MS;
+    this.launchTimeoutMs = options.launchTimeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS;
   }
 
   available(): boolean { return this.serviceUp; }
@@ -244,6 +249,8 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
     this.stopped = true;
     for (const controller of this.controllers) controller.abort();
     this.controllers.clear();
+    for (const cancel of this.launchCancels) cancel();
+    this.launchCancels.clear();
     this.serviceUp = false;
     this.launcherConnected = false;
     this.lastSentStatus.clear();
@@ -426,17 +433,67 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
   }
 
   async launchFromService(request: LaunchRequest): Promise<void> {
-    let paneId: string | null = null;
     let pid: number | undefined;
-    try {
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelWait: (() => void) | undefined;
+    const work = (async () => {
       const spec = launchSpecFromPreferences(request.agent, this.getPreferences().settings);
       if (!spec.agent) throw new Error(`Invalid agent kind: ${request.agent}`);
-      paneId = await this.openTab(request.folder, request.title ?? null);
+      const paneId = await this.openTab(request.folder, request.title ?? null);
       const launched = await this.launchAgentFn(paneId, spec.agent, (value) => { pid = value; });
       if (!launched.agent_started) throw new Error(launched.error.message || "Agent launch failed");
-      await this.launchResult({ request_id: request.request_id, ok: true, pane_id: paneId, ...(pid === undefined ? {} : { pid }) });
+      return { paneId, pid };
+    })();
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        reject(new Error("launch_timeout"));
+      }, this.launchTimeoutMs);
+      timer.unref?.();
+      cancelWait = () => {
+        clearTimeout(timer);
+        reject(new Error("launcher_stopped"));
+      };
+      this.launchCancels.add(cancelWait);
+    });
+    let resultBody: Record<string, unknown>;
+    try {
+      const done = await Promise.race([work, timeout]);
+      resultBody = {
+        request_id: request.request_id,
+        ok: true,
+        pane_id: done.paneId,
+        ...(done.pid === undefined ? {} : { pid: done.pid }),
+      };
     } catch (error) {
-      await this.launchResult({ request_id: request.request_id, ok: false, error: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
+      if (this.stopped) {
+        void work.catch(() => undefined);
+        return;
+      }
+      resultBody = {
+        request_id: request.request_id,
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      clearTimeout(timer);
+      if (cancelWait) this.launchCancels.delete(cancelWait);
+    }
+    if (this.stopped) return;
+    await this.launchResult(resultBody).catch(() => undefined);
+    if (timedOut) {
+      // If the in-flight launch finishes after timing out, report the late ok:true result so agent-queue
+      // can adopt it (or answer 409, in which case we leave the tab as it is).
+      void work.then(
+        (done) => (this.stopped ? undefined : this.launchResult({
+          request_id: request.request_id,
+          ok: true,
+          pane_id: done.paneId,
+          ...(done.pid === undefined ? {} : { pid: done.pid }),
+        }).catch(() => undefined)),
+        () => undefined,
+      );
     }
   }
 
@@ -446,6 +503,7 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
+    if (response.status === 409) return;
     if (!response.ok) throw new Error(`agent queue launcher returned ${response.status}`);
   }
 }

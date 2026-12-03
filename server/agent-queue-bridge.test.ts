@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { QueueSnapshot, QueueTask } from "../shared/agent-queue.ts";
-import { AgentQueueBridge, handleAgentQueueRequest } from "./agent-queue-bridge.ts";
+import { AgentQueueBridge, DEFAULT_LAUNCH_TIMEOUT_MS, handleAgentQueueRequest } from "./agent-queue-bridge.ts";
 
 const snapshot: QueueSnapshot = {
   version: 1,
@@ -233,6 +233,56 @@ describe("agent queue bridge", () => {
       { path: "/api/queue/launcher/status", body: { pane_id: "p-moved", status: "done", failed: false, held: false } },
     ]);
 
+    bridge.stop();
+  });
+
+  it("bounds launchFromService at 75 s, reports launch_timeout, and handles 409 on a late result without closing the tab", async () => {
+    expect(DEFAULT_LAUNCH_TIMEOUT_MS).toBe(75_000);
+    const posted: Array<Record<string, unknown>> = [];
+    const finishLaunch = Promise.withResolvers<{ agent_started: true }>();
+    const bridge = new AgentQueueBridge({
+      token: "service-token",
+      launchTimeoutMs: 15,
+      getPreferences: () => ({ revision: 0, settings: {} }),
+      openTab: async () => "p-slow",
+      launchAgent: async (_pane, _agent, onPid) => {
+        onPid?.(99);
+        return await finishLaunch.promise;
+      },
+      fetch: async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        posted.push(body);
+        return new Response(JSON.stringify({ error: { code: "conflict", message: "too late" } }), { status: body["ok"] ? 409 : 200 });
+      },
+    });
+
+    await bridge.launchFromService({ request_id: "r-slow", task_id: "t-slow", folder: "/tmp", agent: "codex", title: "Slow" });
+    expect(posted).toEqual([{ request_id: "r-slow", ok: false, error: "launch_timeout" }]);
+
+    finishLaunch.resolve({ agent_started: true });
+    await waitUntil(() => posted.length === 2);
+    expect(posted).toEqual([
+      { request_id: "r-slow", ok: false, error: "launch_timeout" },
+      { request_id: "r-slow", ok: true, pane_id: "p-slow", pid: 99 },
+    ]);
+    bridge.stop();
+  });
+
+  it("does not post a spurious ok:false when /launcher/result returns 404 or 409", async () => {
+    const posted: Array<Record<string, unknown>> = [];
+    const bridge = new AgentQueueBridge({
+      token: "service-token",
+      getPreferences: () => ({ revision: 0, settings: {} }),
+      openTab: async () => "p-late",
+      launchAgent: async () => ({ agent_started: true }),
+      fetch: async (_input, init) => {
+        posted.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(null, { status: 404 });
+      },
+    });
+
+    await bridge.launchFromService({ request_id: "r-late", task_id: "t-late", folder: "/tmp", agent: "codex" });
+    expect(posted).toEqual([{ request_id: "r-late", ok: true, pane_id: "p-late" }]);
     bridge.stop();
   });
 });
