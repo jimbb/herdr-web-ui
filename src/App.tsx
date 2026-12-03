@@ -1519,6 +1519,7 @@ export function App() {
         open={newSessionOpen}
         tab={newTab}
         snapshot={machines.find((m) => m.id === newSessionMachineId)?.snapshot ?? null}
+        snapshot={machines.find((m) => m.id === newSessionMachineId)?.snapshot ?? null}
         defaultCwd={newSessionMachineId === selectedMachineId ? selectedPane?.cwd ?? null : null}
         prefill={newPrefill}
         onDraft={setNewFields}
