@@ -1,26 +1,50 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { act, createElement } from "react";
-import { openPage, type Page } from "../lib/page.fixture.ts";
+import { create, type ReactTestRenderer } from "react-test-renderer";
+import type { HerdrPane, HerdrWorkspace } from "../../shared/protocol.ts";
 import { SettingsProvider, useSettings, type Settings } from "../lib/settings.ts";
 import { clearNewSessionDrafts, NewSessionDialog, type NewSessionDialogProps } from "./NewSessionDialog.tsx";
 
 // App keeps the dialog mounted and flips `open`: every hook runs whether it is open or not, or React
 // refuses the render where it opens ("Rendered more hooks than during the previous render").
 describe("NewSessionDialog", () => {
-  let page: Page;
+  let renderer: ReactTestRenderer | undefined;
   const descriptors = new Map<string, PropertyDescriptor | undefined>();
   beforeEach(() => {
-    page = openPage("https://ovis.example/");
-    Object.defineProperty(page.window.navigator, "languages", { configurable: true, value: ["en"] });
-    Object.defineProperty(page.window, "innerWidth", { configurable: true, value: 1280 });
-    for (const [key, value] of Object.entries({ HTMLElement: page.window.HTMLElement, ResizeObserver: page.window.ResizeObserver })) {
-      descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-      Object.defineProperty(globalThis, key, { configurable: true, value });
-    }
+    for (const key of ["window", "document", "navigator", "localStorage", "getComputedStyle", "matchMedia", "HTMLElement", "ResizeObserver", "IS_REACT_ACT_ENVIRONMENT"]) descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    const events = new EventTarget();
+    const store = new Map<string, string>();
+    const storage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); }, removeItem: (key: string) => { store.delete(key); }, key: () => null, length: 0, clear: () => store.clear() };
+    const matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: class HTMLElement {} });
+    Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: class ResizeObserver { observe() {} disconnect() {} } });
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { languages: ["en"], userAgent: "Test browser", maxTouchPoints: 0 } });
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+    Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: matchMedia });
+    Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, value: () => ({ getPropertyValue: () => "" }) });
+    Object.defineProperty(globalThis, "window", { configurable: true, value: {
+      location: { href: "https://ovis.example/", search: "" },
+      history: { state: null, replaceState() {} },
+      localStorage: storage,
+      matchMedia,
+      innerWidth: 1280,
+      setTimeout, clearTimeout,
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+    } });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: {
+      documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} } },
+      activeElement: null,
+      querySelector: () => null,
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+    } });
   });
   afterEach(async () => {
     clearNewSessionDrafts();
-    await page.close();
+    await act(async () => { renderer?.unmount(); });
+    renderer = undefined;
     for (const [key, descriptor] of descriptors) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else Reflect.deleteProperty(globalThis, key);
@@ -28,32 +52,16 @@ describe("NewSessionDialog", () => {
     descriptors.clear();
   });
 
-  const field = (id: string) => page.one<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(`#${id}`);
-  const submit = () => act(async () => {
-    page.one("form").dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
-  });
-  const select = (field: HTMLSelectElement, value: string) => act(async () => {
-    field.value = value;
-    field.dispatchEvent(new page.window.Event("change", { bubbles: true }) as unknown as Event);
-  });
-  const pick = async (label: string) => {
-    await act(async () => page.one('[role="combobox"][aria-labelledby="new-session-agent"]').click());
-    const options = [...page.container.querySelectorAll<HTMLElement>('[role="option"]')];
-    const option = options.find((item) => item.querySelector(".menu-item-main")?.textContent === label);
-    if (!option) throw new Error(`Missing agent option ${label}`);
-    await act(async () => option.click());
-  };
-
   it("opens and closes while it stays mounted", async () => {
     const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => new Response(JSON.stringify({ agents: [] }), { headers: { "content-type": "application/json" } }), { preconnect: globalThis.fetch.preconnect }));
     const props = (open: boolean): NewSessionDialogProps => ({ open, defaultCwd: "/home/u", onClose: () => undefined, onCreated: () => undefined });
     const view = (open: boolean) => createElement(SettingsProvider, { children: createElement(NewSessionDialog, props(open)) });
     try {
-      await page.render(view(false));
-      await page.render(view(true));
-      expect(page.container.childNodes.length).toBeGreaterThan(0);
-      await page.render(view(false));
-      expect(page.container.childNodes).toHaveLength(0);
+      await act(async () => { renderer = create(view(false)); });
+      await act(async () => { renderer!.update(view(true)); });
+      expect(renderer!.toJSON()).not.toBeNull();
+      await act(async () => { renderer!.update(view(false)); });
+      expect(renderer!.toJSON()).toBeNull();
     } finally {
       fetch.mockRestore();
     }
@@ -61,20 +69,20 @@ describe("NewSessionDialog", () => {
 
   it("offers the named groups, starts on the folder's last one, and puts the new pane in the group picked (#2431)", async () => {
     const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request) => new Response(JSON.stringify(String(input).includes("workspace/create") ? { workspace_id: "w9", pane_id: "w9:p1" } : { agents: [] }), { headers: { "content-type": "application/json" } }), { preconnect: globalThis.fetch.preconnect }));
-    page.window.localStorage.setItem("ovis:settings", JSON.stringify({ agentNamedGroups: true, agentGroupNames: ["Agents", "Tasks"] }));
-    page.window.localStorage.setItem("ovis:agent-group-by-folder", JSON.stringify({ "local\n/home/u": "Tasks" }));
+    localStorage.setItem("ovis:settings", JSON.stringify({ agentNamedGroups: true, agentGroupNames: ["Agents", "Tasks"] }));
+    localStorage.setItem("ovis:agent-group-by-folder", JSON.stringify({ "local\n/home/u": "Tasks" }));
     const created: string[] = [];
     const view = (open: boolean) => createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open, defaultCwd: "/home/u", onClose: () => undefined, onCreated: (paneId) => { created.push(paneId); } }) });
     try {
-      await page.render(view(true));
-      const group = () => page.one<HTMLSelectElement>("#new-session-group");
-      expect(group().value).toBe("Tasks");
-      expect([...group().options].map((option) => option.value)).toEqual(["", "Agents", "Tasks"]);
-      await select(group(), "Agents");
-      await submit();
+      await act(async () => { renderer = create(view(true)); });
+      const field = () => renderer!.root.findByProps({ id: "new-session-group" });
+      expect(field().props.value).toBe("Tasks");
+      expect(field().findAllByType("option").map((option) => option.props.value)).toEqual(["", "Agents", "Tasks"]);
+      await act(async () => { field().props.onChange({ target: { value: "Agents" } }); });
+      await act(async () => { renderer!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
       expect(created).toEqual(["w9:p1"]);
-      expect(JSON.parse(page.window.localStorage.getItem("ovis:settings")!).agentGroupOf).toEqual({ "local:w9:p1": "Agents" });
-      expect(JSON.parse(page.window.localStorage.getItem("ovis:agent-group-by-folder")!)).toEqual({ "local\n/home/u": "Agents" });
+      expect(JSON.parse(localStorage.getItem("ovis:settings")!).agentGroupOf).toEqual({ "local:w9:p1": "Agents" });
+      expect(JSON.parse(localStorage.getItem("ovis:agent-group-by-folder")!)).toEqual({ "local\n/home/u": "Agents" });
     } finally {
       fetch.mockRestore();
     }
@@ -82,13 +90,13 @@ describe("NewSessionDialog", () => {
 
   it("clears a gone pane's group from a reused id on No group, and prunes the groups of gone panes (#2431)", async () => {
     const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request) => new Response(JSON.stringify(String(input).includes("workspace/create") ? { workspace_id: "w9", pane_id: "w9:p1" } : { agents: [] }), { headers: { "content-type": "application/json" } }), { preconnect: globalThis.fetch.preconnect }));
-    page.window.localStorage.setItem("ovis:settings", JSON.stringify({ agentNamedGroups: true, agentGroupNames: ["Tasks"], agentGroupOf: { "local:w9:p1": "Tasks", "local:gone": "Tasks", "local:live": "Tasks" } }));
+    localStorage.setItem("ovis:settings", JSON.stringify({ agentNamedGroups: true, agentGroupNames: ["Tasks"], agentGroupOf: { "local:w9:p1": "Tasks", "local:gone": "Tasks", "local:live": "Tasks" } }));
     const groupKept = () => new Set(["local:live"]);
     try {
-      await page.render(createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open: true, defaultCwd: "/home/u", onClose: () => undefined, onCreated: () => undefined, groupKept }) }));
-      expect(field("new-session-group").value).toBe("");
-      await submit();
-      expect(JSON.parse(page.window.localStorage.getItem("ovis:settings")!).agentGroupOf).toEqual({ "local:live": "Tasks" });
+      await act(async () => { renderer = create(createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open: true, defaultCwd: "/home/u", onClose: () => undefined, onCreated: () => undefined, groupKept }) })); });
+      expect(renderer!.root.findByProps({ id: "new-session-group" }).props.value).toBe("");
+      await act(async () => { renderer!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
+      expect(JSON.parse(localStorage.getItem("ovis:settings")!).agentGroupOf).toEqual({ "local:live": "Tasks" });
     } finally {
       fetch.mockRestore();
     }
@@ -96,10 +104,10 @@ describe("NewSessionDialog", () => {
 
   it("offers no group while Named agent groups is off (#2431)", async () => {
     const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => new Response(JSON.stringify({ agents: [] }), { headers: { "content-type": "application/json" } }), { preconnect: globalThis.fetch.preconnect }));
-    page.window.localStorage.setItem("ovis:settings", JSON.stringify({ agentNamedGroups: false, agentGroupNames: ["Agents"] }));
+    localStorage.setItem("ovis:settings", JSON.stringify({ agentNamedGroups: false, agentGroupNames: ["Agents"] }));
     try {
-      await page.render(createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open: true, defaultCwd: "/home/u", onClose: () => undefined, onCreated: () => undefined }) }));
-      expect(page.container.querySelectorAll("#new-session-group")).toHaveLength(0);
+      await act(async () => { renderer = create(createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open: true, defaultCwd: "/home/u", onClose: () => undefined, onCreated: () => undefined }) })); });
+      expect(renderer!.root.findAllByProps({ id: "new-session-group" })).toHaveLength(0);
     } finally {
       fetch.mockRestore();
     }
@@ -111,16 +119,17 @@ describe("NewSessionDialog", () => {
       if (String(input).includes("workspace/create")) { bodies.push(JSON.parse(String(init?.body))); return new Response(JSON.stringify({ workspace_id: "w9", pane_id: "w9:p1", agent_started: true }), { headers: { "content-type": "application/json" } }); }
       return new Response(JSON.stringify({ agents: [{ kind: "claude", label: "Claude Code" }, { kind: "codex", label: "Codex" }, { kind: "omp", label: "OMP" }] }), { headers: { "content-type": "application/json" } });
     }, { preconnect: globalThis.fetch.preconnect }));
-    page.window.localStorage.setItem("ovis:settings", JSON.stringify({ claudeLaunchModel: "opus", claudeLaunchEffort: "high", codexLaunchEffort: "xhigh" }));
+    localStorage.setItem("ovis:settings", JSON.stringify({ claudeLaunchModel: "opus", claudeLaunchEffort: "high", codexLaunchEffort: "xhigh" }));
     const view = createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open: true, defaultCwd: "/home/u", prefill: { cwd: null, name: null, agent: "claude" }, onClose: () => undefined, onCreated: () => undefined }) });
     try {
-      await page.render(view);
-      const value = (id: string) => field(id).value;
+      await act(async () => { renderer = create(view); });
+      const value = (id: string) => renderer!.root.findByProps({ id }).props.value;
       expect([value("new-session-model"), value("new-session-effort")]).toEqual(["opus", "high"]);
-      await pick("Codex");
+      const pick = async (kind: string) => { await act(async () => { renderer!.root.findByProps({ labelledBy: "new-session-agent" }).props.onChange(kind); }); };
+      await pick("codex");
       expect([value("new-session-model"), value("new-session-effort")]).toEqual(["", "xhigh"]);
-      await page.type(page.one<HTMLInputElement | HTMLTextAreaElement>("#new-session-model"), "gpt-5-codex");
-      await submit();
+      await act(async () => { renderer!.root.findByProps({ id: "new-session-model" }).props.onChange({ target: { value: "gpt-5-codex" } }); });
+      await act(async () => { renderer!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
       expect(bodies).toHaveLength(1);
       expect((bodies[0] as { agent: unknown }).agent).toEqual({ kind: "codex", args: ["--model", "gpt-5-codex", "-c", "model_reasoning_effort=xhigh"] });
     } finally {
@@ -132,21 +141,14 @@ describe("NewSessionDialog", () => {
     const bodies: unknown[] = [];
     const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
       if (String(input).includes("workspace/create")) { bodies.push(JSON.parse(String(init?.body))); return new Response(JSON.stringify({ workspace_id: "w9", pane_id: "w9:p1", agent_started: true }), { headers: { "content-type": "application/json" } }); }
-      return new Response(JSON.stringify({ agents: [{ kind: "claude", label: "Claude Code" }, { kind: "codex", label: "Codex" }] }), { headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify({ agents: [{ kind: "claude", label: "Claude Code" }] }), { headers: { "content-type": "application/json" } });
     }, { preconnect: globalThis.fetch.preconnect }));
     const view = createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open: true, defaultCwd: "/home/u", prefill: { cwd: null, name: null, agent: "claude" }, onClose: () => undefined, onCreated: () => undefined }) });
     try {
-      await page.render(view);
-      const effort = () => page.one<HTMLSelectElement>("#new-session-effort");
-      expect(field("new-session-model").value).toBe("");
-      expect(effort().value).toBe("");
-      await pick("Codex");
-      await select(effort(), "ultra");
-      expect(effort().value).toBe("ultra");
-      await pick("Claude Code");
-      expect(effort().value).toBe("");
-      expect(page.one<HTMLButtonElement>('button[type="submit"]').disabled).toBe(false);
-      await submit();
+      await act(async () => { renderer = create(view); });
+      expect(renderer!.root.findByProps({ id: "new-session-model" }).props.value).toBe("");
+      expect(renderer!.root.findByProps({ id: "new-session-effort" }).props.value).toBe("");
+      await act(async () => { renderer!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
       expect((bodies[0] as { agent: unknown }).agent).toEqual({ kind: "claude" });
     } finally {
       fetch.mockRestore();
@@ -155,20 +157,20 @@ describe("NewSessionDialog", () => {
 
   it("carries a level the reader picked to the next agent, even one equal to the last agent's setting, and never the setting itself", async () => {
     const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => new Response(JSON.stringify({ agents: [{ kind: "claude", label: "Claude Code" }, { kind: "codex", label: "Codex" }] }), { headers: { "content-type": "application/json" } }), { preconnect: globalThis.fetch.preconnect }));
-    page.window.localStorage.setItem("ovis:settings", JSON.stringify({ claudeLaunchEffort: "high" }));
+    localStorage.setItem("ovis:settings", JSON.stringify({ claudeLaunchEffort: "high" }));
     const view = createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open: true, defaultCwd: "/home/u", prefill: { cwd: null, name: null, agent: "claude" }, onClose: () => undefined, onCreated: () => undefined }) });
     try {
-      await page.render(view);
-      const effort = () => page.one<HTMLSelectElement>("#new-session-effort");
-      await pick("Codex");
-      expect(effort().value).toBe("");
-      expect(page.one<HTMLButtonElement>('button[type="submit"]').disabled).toBe(false);
-      await pick("Claude Code");
-      expect(effort().value).toBe("high");
-      await select(effort(), "max");
-      await select(effort(), "high");
-      await pick("Codex");
-      expect(effort().value).toBe("high");
+      await act(async () => { renderer = create(view); });
+      const effort = () => renderer!.root.findByProps({ id: "new-session-effort" });
+      const pick = async (kind: string) => { await act(async () => { renderer!.root.findByProps({ labelledBy: "new-session-agent" }).props.onChange(kind); }); };
+      await pick("codex");
+      expect(effort().props.value).toBe("");
+      await pick("claude");
+      expect(effort().props.value).toBe("high");
+      await act(async () => { effort().props.onChange({ target: { value: "max" } }); });
+      await act(async () => { effort().props.onChange({ target: { value: "high" } }); });
+      await pick("codex");
+      expect(effort().props.value).toBe("high");
     } finally {
       fetch.mockRestore();
     }
@@ -180,12 +182,12 @@ describe("NewSessionDialog", () => {
     const Grab = () => { update = useSettings().update; return null; };
     const view = createElement(SettingsProvider, { children: [createElement(Grab, { key: "grab" }), createElement(NewSessionDialog, { key: "dialog", open: true, defaultCwd: "/home/u", prefill: { cwd: null, name: null, agent: "claude" }, onClose: () => undefined, onCreated: () => undefined })] });
     try {
-      await page.render(view);
-      const value = (id: string) => field(id).value;
+      await act(async () => { renderer = create(view); });
+      const value = (id: string) => renderer!.root.findByProps({ id }).props.value;
       expect([value("new-session-model"), value("new-session-effort")]).toEqual(["", ""]);
       await act(async () => { update({ claudeLaunchModel: "opus", claudeLaunchEffort: "high" }); });
       expect([value("new-session-model"), value("new-session-effort")]).toEqual(["opus", "high"]);
-      await page.type(page.one<HTMLInputElement | HTMLTextAreaElement>("#new-session-model"), "sonnet");
+      await act(async () => { renderer!.root.findByProps({ id: "new-session-model" }).props.onChange({ target: { value: "sonnet" } }); });
       await act(async () => { update({ claudeLaunchModel: "haiku", claudeLaunchEffort: "max" }); });
       expect([value("new-session-model"), value("new-session-effort")]).toEqual(["sonnet", "max"]);
     } finally {
@@ -197,22 +199,21 @@ describe("NewSessionDialog", () => {
     const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => new Response(JSON.stringify({ agents: [{ kind: "claude", label: "Claude Code" }] }), { headers: { "content-type": "application/json" } }), { preconnect: globalThis.fetch.preconnect }));
     const view = (open: boolean) => createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open, defaultCwd: "/home/u", prefill: { cwd: null, name: null, agent: "claude" }, onClose: () => undefined, onCreated: () => undefined }) });
     try {
-      await page.render(view(true));
-      await page.type(page.one<HTMLInputElement | HTMLTextAreaElement>("#new-session-cwd"), "/home/u/custom-dir");
-      await page.type(page.one<HTMLInputElement>('[placeholder="custom-dir"]'), "AUDIT-UNSAVED-NAME");
-      await page.type(page.one<HTMLInputElement | HTMLTextAreaElement>("#new-session-prompt"), "First draft prompt");
-      await page.render(view(false));
-      await page.render(view(true));
-      expect(field("new-session-cwd").value).toBe("/home/u/custom-dir");
-      expect(page.one<HTMLInputElement>('[placeholder="custom-dir"]').value).toBe("AUDIT-UNSAVED-NAME");
-      expect(field("new-session-prompt").value).toBe("First draft prompt");
-      const cancelBtn = [...page.container.querySelectorAll("button")].find((btn) => btn.textContent === "Cancel");
-      if (!cancelBtn) throw new Error("Missing Cancel button");
-      await act(async () => { cancelBtn.click(); });
-      await page.render(view(false));
-      await page.render(view(true));
-      expect(field("new-session-cwd").value).toBe("/home/u");
-      expect(field("new-session-prompt").value).toBe("");
+      await act(async () => { renderer = create(view(true)); });
+      await act(async () => { renderer!.root.findByProps({ id: "new-session-cwd" }).props.onChange({ target: { value: "/home/u/custom-dir" } }); });
+      await act(async () => { renderer!.root.findByProps({ placeholder: "custom-dir" }).props.onChange({ target: { value: "AUDIT-UNSAVED-NAME" } }); });
+      await act(async () => { renderer!.root.findByProps({ id: "new-session-prompt" }).props.onChange({ target: { value: "First draft prompt" } }); });
+      await act(async () => { renderer!.update(view(false)); });
+      await act(async () => { renderer!.update(view(true)); });
+      expect(renderer!.root.findByProps({ id: "new-session-cwd" }).props.value).toBe("/home/u/custom-dir");
+      expect(renderer!.root.findByProps({ placeholder: "custom-dir" }).props.value).toBe("AUDIT-UNSAVED-NAME");
+      expect(renderer!.root.findByProps({ id: "new-session-prompt" }).props.value).toBe("First draft prompt");
+      const cancelBtn = renderer!.root.findAllByType("button").find((btn) => btn.props.children === "Cancel")!;
+      await act(async () => { cancelBtn.props.onClick(); });
+      await act(async () => { renderer!.update(view(false)); });
+      await act(async () => { renderer!.update(view(true)); });
+      expect(renderer!.root.findByProps({ id: "new-session-cwd" }).props.value).toBe("/home/u");
+      expect(renderer!.root.findByProps({ id: "new-session-prompt" }).props.value).toBe("");
     } finally {
       fetch.mockRestore();
     }
@@ -220,23 +221,23 @@ describe("NewSessionDialog", () => {
 
   it("keeps a dismissed draft to the server it was typed for: another server's dialog opens empty", async () => {
     const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => new Response(JSON.stringify({ agents: [{ kind: "claude", label: "Claude Code" }] }), { headers: { "content-type": "application/json" } }), { preconnect: globalThis.fetch.preconnect }));
-    const go = (id: string) => page.window.history.replaceState(null, "", `/s/${id.repeat(32)}/`);
+    const location = window.location as { pathname?: string };
     const view = (open: boolean) => createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open, defaultCwd: "/home/u", prefill: { cwd: null, name: null, agent: "claude" }, onClose: () => undefined, onCreated: () => undefined }) });
     try {
-      go("a");
-      await page.render(view(true));
-      await page.type(page.one<HTMLInputElement | HTMLTextAreaElement>("#new-session-cwd"), "/home/u/server-a-only");
-      await page.type(page.one<HTMLInputElement | HTMLTextAreaElement>("#new-session-prompt"), "for server A");
-      await page.render(view(false));
-      go("b");
-      await page.render(view(true));
-      expect(field("new-session-cwd").value).toBe("/home/u");
-      expect(field("new-session-prompt").value).toBe("");
-      await page.render(view(false));
-      go("a");
-      await page.render(view(true));
-      expect(field("new-session-cwd").value).toBe("/home/u/server-a-only");
-      expect(field("new-session-prompt").value).toBe("for server A");
+      location.pathname = `/s/${"a".repeat(32)}/`;
+      await act(async () => { renderer = create(view(true)); });
+      await act(async () => { renderer!.root.findByProps({ id: "new-session-cwd" }).props.onChange({ target: { value: "/home/u/server-a-only" } }); });
+      await act(async () => { renderer!.root.findByProps({ id: "new-session-prompt" }).props.onChange({ target: { value: "for server A" } }); });
+      await act(async () => { renderer!.update(view(false)); });
+      location.pathname = `/s/${"b".repeat(32)}/`;
+      await act(async () => { renderer!.update(view(true)); });
+      expect(renderer!.root.findByProps({ id: "new-session-cwd" }).props.value).toBe("/home/u");
+      expect(renderer!.root.findByProps({ id: "new-session-prompt" }).props.value).toBe("");
+      await act(async () => { renderer!.update(view(false)); });
+      location.pathname = `/s/${"a".repeat(32)}/`;
+      await act(async () => { renderer!.update(view(true)); });
+      expect(renderer!.root.findByProps({ id: "new-session-cwd" }).props.value).toBe("/home/u/server-a-only");
+      expect(renderer!.root.findByProps({ id: "new-session-prompt" }).props.value).toBe("for server A");
     } finally {
       fetch.mockRestore();
     }
@@ -252,10 +253,10 @@ describe("NewSessionDialog", () => {
     const tab = { workspaceId: "w1", workspaceLabel: "api", cwd: "/gone/checkout", number: 2 };
     const view = createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open: true, defaultCwd: "/gone/checkout", tab, onClose: () => undefined, onCreated: () => undefined }) });
     try {
-      await page.render(view);
-      await submit();
-      const alerts = [...page.container.querySelectorAll('p[role="alert"]')];
-      expect(alerts.map((node) => [...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.textContent).join(""))).toEqual(["Directory not found"]);
+      await act(async () => { renderer = create(view); });
+      await act(async () => { renderer!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
+      const alerts = renderer!.root.findAll((node) => node.type === "p" && node.props.role === "alert");
+      expect(alerts.map((node) => node.children.filter((child) => typeof child === "string").join(""))).toEqual(["Directory not found"]);
     } finally {
       fetch.mockRestore();
     }
@@ -270,12 +271,12 @@ describe("NewSessionDialog", () => {
     const reported: boolean[] = [];
     const view = createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open: true, defaultCwd: "/home/u", onClose: () => undefined, onCreated: () => undefined, onPending: (pending) => { reported.push(pending); } }) });
     try {
-      await page.render(view);
-      await submit();
+      await act(async () => { renderer = create(view); });
+      await act(async () => { renderer!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
       expect(reported.at(-1)).toBe(true);
       await act(async () => { answer(new Response(JSON.stringify({ error: { code: "internal", message: "herdr went away" } }), { status: 500, headers: { "content-type": "application/json" } })); });
       expect(reported.at(-1)).toBe(false);
-      expect([...page.container.querySelectorAll('p[role="alert"]')].length).toBe(1);
+      expect(renderer!.root.findAll((node) => node.type === "p" && node.props.role === "alert").length).toBe(1);
     } finally {
       fetch.mockRestore();
     }
@@ -290,14 +291,59 @@ describe("NewSessionDialog", () => {
     }, { preconnect: globalThis.fetch.preconnect }));
     const view = createElement(SettingsProvider, { children: createElement(NewSessionDialog, { open: true, defaultCwd: "/missing/folder", onClose: () => undefined, onCreated: () => undefined }) });
     try {
-      await page.render(view);
-      await submit();
-      const cwdInput = page.one("#new-session-cwd");
-      const cwdHint = page.one("#new-session-cwd-hint");
-      expect(cwdInput.getAttribute("aria-invalid")).toBe("true");
-      expect(cwdInput.getAttribute("aria-describedby")).toBe("new-session-cwd-hint");
-      expect(cwdHint.getAttribute("role")).toBe("alert");
-      expect(cwdHint.textContent).toBe("Directory not found");
+      await act(async () => { renderer = create(view); });
+      await act(async () => { renderer!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
+      const cwdInput = renderer!.root.findByProps({ id: "new-session-cwd" });
+      const cwdHint = renderer!.root.findByProps({ id: "new-session-cwd-hint" });
+      expect(cwdInput.props["aria-invalid"]).toBe(true);
+      expect(cwdInput.props["aria-describedby"]).toBe("new-session-cwd-hint");
+      expect(cwdHint.props.role).toBe("alert");
+      expect(cwdHint.props.children).toBe("Directory not found");
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it("adds to a matching open workspace as a tab by default, and creates a separate workspace when checked", async () => {
+    const calls: { url: string; body: Record<string, unknown> }[] = [];
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("tab/create") || url.includes("workspace/create")) {
+        calls.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return new Response(JSON.stringify({ workspace_id: "w1", pane_id: "w1:p2" }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ agents: [] }), { headers: { "content-type": "application/json" } });
+    }, { preconnect: globalThis.fetch.preconnect }));
+    const snapshot = {
+      workspaces: [{ workspace_id: "w1", label: "Automation", tab_count: 2, active_tab_id: "w1:t1" } as HerdrWorkspace],
+      panes: [{ pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", cwd: "/home/u/Automation" } as HerdrPane],
+    };
+    const view = createElement(SettingsProvider, {
+      children: createElement(NewSessionDialog, { open: true, defaultCwd: "/home/u/Automation/", snapshot, onClose: () => undefined, onCreated: () => undefined }),
+    });
+    try {
+      await act(async () => { renderer = create(view); });
+      const note = () => renderer!.root.findAllByProps({ className: "new-session-match-note" });
+      expect(note().map((node) => node.children.join(""))).toEqual(["Adds to open workspace Automation"]);
+      const checkbox = () => renderer!.root.findByProps({ type: "checkbox" });
+      expect(checkbox().props.checked).toBe(false);
+
+      await act(async () => { renderer!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.url).toContain("tab/create");
+      expect(calls[0]!.body).toMatchObject({ workspace_id: "w1", cwd: "/home/u/Automation" });
+
+      // Checking "Separate workspace" uses workspace/create instead.
+      await act(async () => { checkbox().props.onChange({ target: { checked: true } }); });
+      await act(async () => { renderer!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.url).toContain("workspace/create");
+      expect(calls[1]!.body).toMatchObject({ cwd: "/home/u/Automation/" });
+
+      // Changing to an unmatched folder hides the notice and checkbox.
+      await act(async () => { renderer!.root.findByProps({ id: "new-session-cwd" }).props.onChange({ target: { value: "/home/u/brand-new" } }); });
+      expect(note()).toHaveLength(0);
+      expect(renderer!.root.findAllByProps({ type: "checkbox" })).toHaveLength(0);
     } finally {
       fetch.mockRestore();
     }

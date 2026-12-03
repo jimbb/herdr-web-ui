@@ -6,8 +6,10 @@
  * first ready turn through its pending path (server/core/pending.ts). Either way the request is the
  * one send: nothing is typed by this page afterwards.
  */
-import type { CreateTabRequest, CreateWorkspaceRequest, WorkspaceCreated } from "../../shared/protocol.ts";
-import type { LaunchModes } from "./agentLaunchMode.ts";
+import { normalizeQueueFolder } from "../../shared/agent-queue.ts";
+import { HC_OTHER_WORKSPACE_ID } from "../../shared/machines.ts";
+import type { CreateTabRequest, CreateWorkspaceRequest, HerdrWorkspace, SessionSnapshot, WorkspaceCreated } from "../../shared/protocol.ts";
+import type { ClaudeLaunchMode, CodexLaunchMode } from "./agentLaunchMode.ts";
 import { firstPromptDelivery, launchAgent, launchCapabilities, launchChoiceFault } from "./agentLaunchMode.ts";
 
 export interface NewSessionFields {
@@ -24,7 +26,7 @@ export type NewSessionLaunch =
   | { agent: { kind: string; args?: string[] } | null; prompt: FirstPrompt | null }
   | { fault: "model" | "effort" | "ultracode" | "prompt" };
 
-export function newSessionLaunch(fields: NewSessionFields, modes: LaunchModes): NewSessionLaunch {
+export function newSessionLaunch(fields: NewSessionFields, modes: { claudeLaunchMode: ClaudeLaunchMode; codexLaunchMode: CodexLaunchMode }): NewSessionLaunch {
   const fault = launchChoiceFault(fields.agent, fields);
   if (fault !== null) return { fault };
   const via = firstPromptDelivery(fields.agent, fields.prompt);
@@ -35,7 +37,7 @@ export function newSessionLaunch(fields: NewSessionFields, modes: LaunchModes): 
   };
 }
 
-export function dialogLaunch(fields: NewSessionFields, modes: LaunchModes): NewSessionLaunch {
+export function dialogLaunch(fields: NewSessionFields, modes: { claudeLaunchMode: ClaudeLaunchMode; codexLaunchMode: CodexLaunchMode }): NewSessionLaunch {
   return newSessionLaunch({ ...fields, ultracode: fields.ultracode && launchCapabilities(fields.agent).ultracode }, modes);
 }
 
@@ -74,4 +76,39 @@ export function firstMessageOutcome(request: CreateWorkspaceRequest, result: Wor
   const answer = result.first_message;
   if (answer && "id" in answer) return { kind: "queued" };
   return { kind: "not_queued", error: answer && "error" in answer ? answer.error : null };
+}
+
+export interface MatchedWorkspace {
+  workspace: HerdrWorkspace;
+  cwd: string;
+}
+
+/**
+ * Finds an already-open workspace on the same machine whose folder matches `folder`
+ * (same rule as lib/agentInbox.ts: checkout_path, else first pane's cwd, normalised).
+ */
+export function matchingWorkspaceForFolder(
+  folder: string,
+  snapshot: Pick<SessionSnapshot, "workspaces" | "panes"> | null | undefined,
+  home: string | null = null,
+): MatchedWorkspace | null {
+  if (!snapshot) return null;
+  let candidate = folder.trim();
+  if (home && (candidate === "~" || candidate.startsWith("~/") || candidate.startsWith("~\\"))) {
+    const cleanHome = normalizeQueueFolder(home);
+    candidate = candidate === "~" ? cleanHome : `${cleanHome}${candidate.slice(1)}`;
+  }
+  const target = normalizeQueueFolder(candidate);
+  if (!target) return null;
+  const firstCwd = new Map<string, string | null | undefined>();
+  for (const pane of snapshot.panes) {
+    if (!firstCwd.has(pane.workspace_id)) firstCwd.set(pane.workspace_id, pane.cwd);
+  }
+  for (const workspace of snapshot.workspaces) {
+    if (workspace.workspace_id === HC_OTHER_WORKSPACE_ID) continue;
+    const raw = workspace.worktree?.checkout_path ?? firstCwd.get(workspace.workspace_id) ?? "";
+    const wsFolder = normalizeQueueFolder(raw);
+    if (wsFolder && wsFolder === target) return { workspace, cwd: wsFolder };
+  }
+  return null;
 }
