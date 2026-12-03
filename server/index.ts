@@ -657,7 +657,7 @@ export function createServer(
   const shownSnapshot = <S extends SessionSnapshot>(snapshot: S): S => options.bridgeOnly ? snapshot : snapshotWithoutHiddenTokens(herdrSidebar.get(), snapshot);
   const browserSnapshot = options.profile === "machine" ? <S extends SessionSnapshot>(snapshot: S): S => machineSnapshot(shownSnapshot(snapshot)) : shownSnapshot;
   // a queue task's first prompt is typed into its tab once its agent takes input (server/herdr-core/queue-prompt.ts)
-  const queuePrompts = options.agentQueue === undefined && capabilities().agentQueue && hcMachine() === null ? new QueuePrompts() : null;
+  const queuePrompts = options.agentQueue === undefined && capabilities().agentQueue && hcMachine() === null ? new QueuePrompts({ emptyBox: (paneId, kind) => core.inputEmpty(paneId, kind) }) : null;
   const agentQueue = options.agentQueue !== undefined ? options.agentQueue : queuePrompts === null ? null : new AgentQueueService({
     stateDir, getPreferences: () => preferences.get(),
     enqueuePrompt: (paneId, text, kind, hooks, launchedPid) => queuePrompts.deliver(paneId, text, kind, hooks, launchedPid ?? null),

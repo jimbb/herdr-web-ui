@@ -11,8 +11,6 @@
  * Only proof ends it: its terminal gone, or the agent exited back to its shell (isQueuePaneAgentExited). A send hc
  * could not confirm is never tried again: the prompt may be in the agent's box.
  */
-import { claudeInputEmpty } from "../claude-input.ts";
-import { claudeBoxReads } from "../core/composer.ts";
 import { type HcConnection, HcError } from "./connection.ts";
 import { isQueuePaneAgentExited, isQueuePaneDialogBlocked } from "./queue-helpers.ts";
 import { coreConnection } from "./runtime.ts";
@@ -40,7 +38,8 @@ export interface QueuePromptDeps {
   exited?: (terminal: HcTerminal, kind: string) => Promise<boolean>;
   blocked?: (terminal: HcTerminal, kind: string) => Promise<boolean>;
   /** the agent's own input box drawn empty on its live screen (Claude Code's): what one herdr has no word for yet shows at its prompt */
-  emptyBox?: (paneId: string, kind: string) => Promise<boolean | null>;
+  // the core's own read (core.inputEmpty): the core is reached only through server/core/index.ts (ownership.test.ts)
+  emptyBox: (paneId: string, kind: string) => Promise<boolean | null>;
   retryMs?: number;
 }
 
@@ -57,12 +56,6 @@ interface Waiting {
   done: boolean;
 }
 
-/** Claude Code's box, read as a send to it is (composer.ts): true empty, false not, null for an agent whose box this does not read */
-async function claudeBoxEmpty(paneId: string, kind: string): Promise<boolean | null> {
-  if (kind !== "claude") return null;
-  try { return claudeInputEmpty(...await claudeBoxReads(paneId)); } catch { return false; }
-}
-
 export class QueuePrompts {
   private readonly waiting = new Map<string, Waiting>();
   private stopped = false;
@@ -73,7 +66,7 @@ export class QueuePrompts {
   private readonly emptyBox: (paneId: string, kind: string) => Promise<boolean | null>;
   private readonly retryMs: number;
 
-  constructor(deps: QueuePromptDeps = {}) {
+  constructor(deps: QueuePromptDeps) {
     this.hc = deps.hc ?? coreConnection;
     this.get = deps.get ?? (async (paneId) => {
       try { return await this.hc().call("terminal.get", { terminal: paneId }) as unknown as HcTerminal; }
@@ -81,7 +74,7 @@ export class QueuePrompts {
     });
     this.exited = deps.exited ?? ((terminal, kind) => isQueuePaneAgentExited(terminal, kind));
     this.blocked = deps.blocked ?? ((terminal, kind) => isQueuePaneDialogBlocked(terminal, kind));
-    this.emptyBox = deps.emptyBox ?? claudeBoxEmpty;
+    this.emptyBox = deps.emptyBox;
     this.retryMs = deps.retryMs ?? QUEUE_PROMPT_RETRY_MS;
   }
 
