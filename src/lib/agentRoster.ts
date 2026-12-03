@@ -6,6 +6,7 @@ import { activityOrder } from "./sidebarOrder.ts";
 import { knownStatus } from "./status.ts";
 import { sidebarPinKey, splitPinnedRows } from "./sidebarPins.ts";
 import { nestRows } from "../../shared/attention.ts";
+export { nestRows } from "../../shared/attention.ts";
 
 export { nestHelpers } from "../../shared/agent-roster.ts";
 

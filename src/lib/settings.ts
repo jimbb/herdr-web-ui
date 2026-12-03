@@ -25,6 +25,7 @@ export type PhoneTabs = "row" | "header";
 export type SidebarRows = "one" | "two";
 export type AgentOrder = "waiting" | "workspace" | "activity";
 export { AGENT_GROUP_SORTS, type AgentGroupSort } from "../../shared/attention.ts";
+export type InboxGrouping = "state" | "project";
 export type AgentMarks = "color" | "mono";
 export type UsageCount = "used" | "left";
 /** the limit a plan meter shows: the plan's week, or its short session (5 hours on Claude and Codex) */
@@ -91,6 +92,7 @@ export interface Settings {
   agentOrder: AgentOrder;
   agentGroups: boolean;
   agentGroupSort: AgentGroupSort;
+  inboxGrouping: InboxGrouping;
   agentMarks: AgentMarks;
   agentLocks: boolean;
   /** Settings -> Experimental -> OpenCode: subagent ends from their session: the server ends an OpenCode subagent where its parent session's record does (server/opencode-subagents.ts); off, by its own rows */
@@ -252,7 +254,7 @@ type TelemetrySourceSettings = Omit<Settings,
   | "claudeLaunchModel" | "claudeLaunchEffort" | "codexLaunchModel" | "codexLaunchEffort" | "agentBrowserTools"
   | "agentHarnessTool" | "piApprovals" | "agentPermissions" | "agentModels"
   | "followHerdrFocus" | "sidebarPeek" | "phoneInbox" | "sidebarBackgroundWorkspaces" | "codexDrag" | "memoryNotes" | "composerArtifacts" | "composerPasteSend" | "composerBtw" | "terminalMirrorWrap" | "sidebarFilter" | "sidebarContext" | "sidebarAgentTree" | "foldHelpers" | "pcLoad"
-  | "expandThinking" | "foldWork" | "customThemes" | "markdownStyle" | "autoTabNames" | "voiceEngine" | "agentGroups" | "agentGroupSort" | "terminalImages" | "terminalAttachButton"
+  | "expandThinking" | "foldWork" | "customThemes" | "markdownStyle" | "autoTabNames" | "voiceEngine" | "agentGroups" | "agentGroupSort" | "inboxGrouping" | "terminalImages" | "terminalAttachButton"
   | "terminalKeyboardOnRequest" | "terminalFoldKeyBar" | "chatKeyRow" | "terminalDoubleTapPaste" | "keyBarHaptics" | "terminalSecretField" | "fileFontSize" | "fileFontBase" | "editTextFiles" | "reopenFileOnReturn" | "phoneTabs">;
 
 function differsFromDefault(value: unknown, defaultValue: unknown): boolean {
@@ -353,7 +355,7 @@ export const SETTING_SCOPE = {
   foldHelpers: "device",
   sidebarAgentTree: "device",
   pcLoad: "device",
-  agentGroups: "device", agentGroupSort: "device",
+  agentGroups: "device", agentGroupSort: "device", inboxGrouping: "device",
   keepScreenOn: "device", alertsOn: "device", alertInput: "device", alertDone: "device", alertSound: "device",
   paletteLight: "device", paletteDark: "device", statusIndicators: "device",
   voiceInput: "device", voiceLanguage: "device", voiceEngine: "device", voicePolishChat: "device", voicePolishTerminal: "device",
@@ -393,6 +395,7 @@ export const DEFAULT_SETTINGS: Settings = {
   agentOrder: "waiting",
   agentGroups: false,
   agentGroupSort: "wait",
+  inboxGrouping: "state",
   agentMarks: "color",
   agentLocks: false,
   opencodeParentEnds: false,
@@ -613,6 +616,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     agentOrder: record["agentOrder"] === "waiting" || record["agentOrder"] === "workspace" || record["agentOrder"] === "activity" ? record["agentOrder"] : DEFAULT_SETTINGS.agentOrder,
     agentGroups: typeof record["agentGroups"] === "boolean" ? record["agentGroups"] : DEFAULT_SETTINGS.agentGroups,
     agentGroupSort: AGENT_GROUP_SORTS.includes(record["agentGroupSort"] as AgentGroupSort) ? record["agentGroupSort"] as AgentGroupSort : DEFAULT_SETTINGS.agentGroupSort,
+    inboxGrouping: record["inboxGrouping"] === "project" ? "project" : DEFAULT_SETTINGS.inboxGrouping,
     agentMarks: record["agentMarks"] === "color" || record["agentMarks"] === "mono" ? record["agentMarks"] : DEFAULT_SETTINGS.agentMarks,
     agentLocks: typeof record["agentLocks"] === "boolean" ? record["agentLocks"] : DEFAULT_SETTINGS.agentLocks,
     opencodeParentEnds: typeof record["opencodeParentEnds"] === "boolean" ? record["opencodeParentEnds"] : DEFAULT_SETTINGS.opencodeParentEnds,
@@ -865,6 +869,7 @@ const SEPARATE_STORAGE_KEYS: readonly (readonly [keyof Settings, string])[] = [
   ["pcLoad", PC_LOAD_STORAGE_KEY],
   ["agentGroups", AGENT_GROUPS_STORAGE_KEY],
   ["agentGroupSort", AGENT_GROUP_SORT_STORAGE_KEY],
+  ["inboxGrouping", "ovis:inbox-grouping"],
   ["fileFontSize", FILE_FONT_SIZE_STORAGE_KEY],
   ["composerArtifacts", COMPOSER_ARTIFACTS_STORAGE_KEY],
   ["expandThinking", EXPAND_THINKING_STORAGE_KEY],
@@ -916,9 +921,10 @@ export function loadSettings(): Settings {
   const barInMain = typeof main === "object" && main !== null && (Array.isArray((main as Record<string, unknown>)["keyBarItems"]) || Array.isArray((main as Record<string, unknown>)["keyBarExtras"]));
   const merged = stored.themes === null ? settings : sanitizeSettings({ ...settings, ...stored.themes });
   const voiceLanguage = readStorageJson(VOICE_LANGUAGE_STORAGE_KEY);
-  const { agentGroups, agentGroupSort, phoneTabs, keyBarCustomStyle, voiceEngine } = sanitizeSettings({
+  const { agentGroups, agentGroupSort, inboxGrouping, phoneTabs, keyBarCustomStyle, voiceEngine } = sanitizeSettings({
     agentGroups: readStorageJson(AGENT_GROUPS_STORAGE_KEY),
     agentGroupSort: readStorageJson(AGENT_GROUP_SORT_STORAGE_KEY),
+    inboxGrouping: readStorageJson("ovis:inbox-grouping"),
     phoneTabs: readStorageJson(PHONE_TABS_STORAGE_KEY),
     keyBarCustomStyle: readStorageJson(KEY_BAR_CUSTOM_STYLE_STORAGE_KEY),
     voiceEngine: readStorageJson(VOICE_ENGINE_STORAGE_KEY),
@@ -936,6 +942,7 @@ export function loadSettings(): Settings {
     voiceLanguage: isDictationLanguage(voiceLanguage) ? voiceLanguage : merged.voiceLanguage,
     agentGroups,
     agentGroupSort,
+    inboxGrouping,
     ...readFileFont(),
     composerArtifacts: readBool(COMPOSER_ARTIFACTS_STORAGE_KEY, DEFAULT_SETTINGS.composerArtifacts),
     expandThinking: readBool(EXPAND_THINKING_STORAGE_KEY, DEFAULT_SETTINGS.expandThinking),

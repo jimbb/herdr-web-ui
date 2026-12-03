@@ -258,7 +258,7 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
       <Plus aria-hidden="true" />
     </button>
   );
-  const filterWord = (value: InboxFilter): string => value === "all" ? t("All") : inboxStateWord(value, t);
+  const filterWord = (value: InboxFilter): string => value === "all" ? t("All") : value === "queued" ? t("Queued") : inboxStateWord(value, t);
   const filterLabel = filter === "all" ? t("Filter by state") : t("Filter by state: {state}", { state: filterWord(filter) });
   const filterButton = (
     <button type="button" className={`icon-button inbox-round inbox-filter-toggle${filter === "all" ? "" : " is-on"}`} aria-label={filterLabel} title={filterLabel}
