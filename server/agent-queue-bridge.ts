@@ -1,0 +1,369 @@
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { launchSpecFromPreferences } from "../shared/agent-launch.ts";
+import { normalizeQueueFolder, queueFolderName, type QueueSnapshot } from "../shared/agent-queue.ts";
+import { MAX_LABEL_CHARS } from "../shared/labels.ts";
+import type { SharedPreferences } from "../shared/preferences.ts";
+import { agentLaunch } from "./agent-launch.ts";
+import { jsonResponse, setRequestRoute } from "./http.ts";
+import { sessionSnapshot, tabCreate, workspaceCreate } from "./herdr/client.ts";
+import { coreConnection, coreTerminalEnv } from "./herdr-core/runtime.ts";
+import { LAYOUT_DOC, OTHER_WORKSPACE_ID, SEEN_LABEL, SPACE_LABEL, TAB_LABEL, TAB_NAME_LABEL, WORKSPACE_NAME_LABEL, isRecord } from "./herdr-core/snapshot.ts";
+import { userHome } from "./user-home.ts";
+import type { ServerContext } from "./dispatch.ts";
+
+export const DEFAULT_AGENT_QUEUE_URL = "http://127.0.0.1:7318";
+const DEFAULT_RECONNECT_MS = 250;
+const MAX_RECONNECT_MS = 10_000;
+
+export interface AgentQueueBridgeOptions {
+  getPreferences: () => SharedPreferences;
+  url?: string;
+  tokenFile?: string;
+  token?: string;
+  fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  openTab?: (folder: string, title?: string | null) => Promise<string>;
+  launchAgent?: typeof agentLaunch;
+  reconnectMs?: number;
+}
+
+export interface AgentQueueBridgeLike {
+  readonly available: () => boolean;
+  readonly availableNow: () => Promise<boolean>;
+  readonly cachedSnapshot: () => QueueSnapshot | null;
+  readonly subscribe: (listener: (queue: QueueSnapshot) => void) => () => void;
+  readonly snapshot: () => Promise<QueueSnapshot>;
+  readonly start: () => void;
+  readonly stop: () => void;
+  readonly handleRequest: (request: Request, pathname: string) => Promise<Response>;
+}
+
+interface LaunchRequest {
+  request_id: string;
+  task_id: string;
+  folder: string;
+  agent: string;
+  title?: string | null;
+}
+
+interface SseEvent {
+  event: string;
+  data: string;
+}
+
+function tokenAt(path: string): string {
+  try { return readFileSync(path, "utf8").trim(); } catch { return ""; }
+}
+
+function canonicalProjectKey(folder: string): string {
+  const normalized = normalizeQueueFolder(folder);
+  try { return normalizeQueueFolder(realpathSync(normalized)); } catch { return normalized; }
+}
+
+function truncateTabLabel(title: string, maxChars = MAX_LABEL_CHARS): string {
+  const clean = title.replace(/[\r\n\t]+/gu, " ").trim();
+  if (clean.length <= maxChars) return clean;
+  let end = maxChars;
+  if (end > 0 && clean.charCodeAt(end - 1) >= 0xd800 && clean.charCodeAt(end - 1) <= 0xdbff) end -= 1;
+  return clean.slice(0, end).trimEnd();
+}
+
+function launchRequest(value: unknown): LaunchRequest | null {
+  if (!isRecord(value) || typeof value["request_id"] !== "string" || typeof value["task_id"] !== "string"
+    || typeof value["folder"] !== "string" || typeof value["agent"] !== "string") return null;
+  return {
+    request_id: value["request_id"], task_id: value["task_id"], folder: value["folder"], agent: value["agent"],
+    ...(typeof value["title"] === "string" ? { title: value["title"] } : {}),
+  };
+}
+
+function queueSnapshot(value: unknown): QueueSnapshot | null {
+  if (!isRecord(value) || value["version"] !== 1 || !Array.isArray(value["tasks"]) || !isRecord(value["settings"])
+    || !isRecord(value["gate"]) || (typeof value["lastLaunchAt"] !== "string" && value["lastLaunchAt"] !== null)) return null;
+  return value as unknown as QueueSnapshot;
+}
+
+async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<SseEvent> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let event = "message";
+  let data: string[] = [];
+  const emit = (): SseEvent | null => {
+    if (data.length === 0) { event = "message"; return null; }
+    const result = { event, data: data.join("\n") };
+    event = "message";
+    data = [];
+    return result;
+  };
+  try {
+    for (;;) {
+      const next = await reader.read();
+      buffer += decoder.decode(next.value ?? new Uint8Array(), { stream: !next.done });
+      let newline: number;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        let line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        if (line === "") {
+          const complete = emit();
+          if (complete) yield complete;
+        } else if (line.startsWith("event:")) {
+          event = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          data.push(line.slice(5).trimStart());
+        }
+      }
+      if (next.done) break;
+    }
+    const complete = emit();
+    if (complete) yield complete;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function responseHeaders(response: Response): Headers {
+  const headers = new Headers();
+  for (const [name, value] of response.headers) if (name !== "set-cookie") headers.set(name, value);
+  return headers;
+}
+
+/** Thin Ovis-side adapter for the standalone agent-queue service. */
+export class AgentQueueBridge implements AgentQueueBridgeLike {
+  private readonly baseUrl: string;
+  private readonly tokenOverride: string | undefined;
+  private readonly tokenFile: string;
+  private readonly fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  private readonly getPreferences: () => SharedPreferences;
+  private readonly openTab: (folder: string, title?: string | null) => Promise<string>;
+  private readonly launchAgentFn: typeof agentLaunch;
+  private readonly reconnectMs: number;
+  private readonly listeners = new Set<(queue: QueueSnapshot) => void>();
+  private readonly controllers = new Set<AbortController>();
+  private queue: QueueSnapshot | null = null;
+  private serviceUp = false;
+  private started = false;
+  private stopped = false;
+
+  constructor(options: AgentQueueBridgeOptions) {
+    this.baseUrl = (options.url ?? process.env["AGENT_QUEUE_URL"] ?? DEFAULT_AGENT_QUEUE_URL).replace(/\/$/u, "");
+    this.tokenOverride = options.token;
+    this.tokenFile = options.tokenFile ?? join(userHome(), ".config", "agent-queue", "token");
+    this.fetchImpl = options.fetch ?? fetch;
+    this.getPreferences = options.getPreferences;
+    this.openTab = options.openTab ?? openQueueTab;
+    this.launchAgentFn = options.launchAgent ?? agentLaunch;
+    this.reconnectMs = options.reconnectMs ?? DEFAULT_RECONNECT_MS;
+  }
+
+  available(): boolean { return this.serviceUp; }
+
+  async availableNow(): Promise<boolean> {
+    try {
+      const response = await this.fetchService("/api/queue", { method: "GET", signal: AbortSignal.timeout(1_000) });
+      if (!response.ok) { this.serviceUp = false; return false; }
+      const snapshot = queueSnapshot(await response.json().catch(() => null));
+      if (snapshot) this.updateSnapshot(snapshot);
+      this.serviceUp = true;
+      return true;
+    } catch {
+      this.serviceUp = false;
+      return false;
+    }
+  }
+
+  cachedSnapshot(): QueueSnapshot | null { return this.queue; }
+
+  subscribe(listener: (queue: QueueSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  async snapshot(): Promise<QueueSnapshot> {
+    const response = await this.fetchService("/api/queue", { method: "GET" });
+    if (!response.ok) {
+      this.serviceUp = false;
+      throw new Error(`agent queue returned ${response.status}`);
+    }
+    const snapshot = queueSnapshot(await response.json().catch(() => null));
+    if (!snapshot) throw new Error("agent queue returned an invalid snapshot");
+    this.serviceUp = true;
+    this.updateSnapshot(snapshot);
+    return snapshot;
+  }
+
+  start(): void {
+    if (this.started || this.stopped) return;
+    this.started = true;
+    void this.consume("/api/queue/events", (event) => {
+      const snapshot = queueSnapshot(JSON.parse(event.data));
+      if (event.event === "queue" && snapshot) this.updateSnapshot(snapshot);
+    });
+    void this.consume("/api/queue/launcher", (event) => {
+      if (event.event !== "launch") return;
+      const launch = launchRequest(JSON.parse(event.data));
+      if (launch) void this.launchFromService(launch);
+    });
+  }
+
+  stop(): void {
+    this.stopped = true;
+    for (const controller of this.controllers) controller.abort();
+    this.controllers.clear();
+    this.serviceUp = false;
+  }
+
+  async handleRequest(request: Request, pathname: string): Promise<Response> {
+    const url = new URL(request.url);
+    const target = `${pathname}${url.search}`;
+    try {
+      const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
+      const response = await this.fetchService(target, {
+        method: request.method,
+        headers: this.requestHeaders(request),
+        signal: request.signal,
+        ...(body === undefined ? {} : { body }),
+      });
+      if (response.ok || response.status < 500) this.serviceUp = true;
+      else this.serviceUp = false;
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers: responseHeaders(response) });
+    } catch {
+      this.serviceUp = false;
+      return jsonResponse({ error: { code: "queue_unavailable", message: "Agent queue service is unavailable" } }, 502, { "cache-control": "no-store" });
+    }
+  }
+
+  private requestHeaders(request: Request): Headers {
+    const headers = new Headers();
+    for (const [name, value] of request.headers) {
+      if (["authorization", "cookie", "host", "content-length", "connection", "keep-alive", "transfer-encoding", "upgrade"].includes(name)) continue;
+      headers.set(name, value);
+    }
+    headers.set("authorization", `Bearer ${this.serviceToken()}`);
+    return headers;
+  }
+
+  private async fetchService(path: string, init: RequestInit): Promise<Response> {
+    const headers = new Headers(init.headers);
+    headers.set("authorization", `Bearer ${this.serviceToken()}`);
+    return this.fetchImpl(new URL(path, `${this.baseUrl}/`), { ...init, headers, redirect: "manual" });
+  }
+
+  private serviceToken(): string { return this.tokenOverride ?? tokenAt(this.tokenFile); }
+
+  private async consume(path: string, onEvent: (event: SseEvent) => void): Promise<void> {
+    let delay = this.reconnectMs;
+    while (!this.stopped) {
+      const controller = new AbortController();
+      this.controllers.add(controller);
+      try {
+        const response = await this.fetchService(path, { method: "GET", headers: { accept: "text/event-stream" }, signal: controller.signal });
+        if (!response.ok || response.body === null) throw new Error(`agent queue stream returned ${response.status}`);
+        this.serviceUp = true;
+        delay = this.reconnectMs;
+        for await (const event of sseEvents(response.body)) if (!this.stopped) onEvent(event);
+        this.serviceUp = false;
+      } catch {
+        this.serviceUp = false;
+      } finally {
+        this.controllers.delete(controller);
+      }
+      if (this.stopped) break;
+      await this.wait(delay);
+      delay = Math.min(MAX_RECONNECT_MS, delay * 2);
+    }
+  }
+
+  private wait(delay: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, delay);
+      timer.unref?.();
+    });
+  }
+
+  private updateSnapshot(snapshot: QueueSnapshot): void {
+    this.queue = snapshot;
+    for (const listener of this.listeners) listener(snapshot);
+  }
+
+  async launchFromService(request: LaunchRequest): Promise<void> {
+    let paneId: string | null = null;
+    let pid: number | undefined;
+    try {
+      const spec = launchSpecFromPreferences(request.agent, this.getPreferences().settings);
+      if (!spec.agent) throw new Error(`Invalid agent kind: ${request.agent}`);
+      paneId = await this.openTab(request.folder, request.title ?? null);
+      const launched = await this.launchAgentFn(paneId, spec.agent, (value) => { pid = value; });
+      if (!launched.agent_started) throw new Error(launched.error.message || "Agent launch failed");
+      await this.launchResult({ request_id: request.request_id, ok: true, pane_id: paneId, ...(pid === undefined ? {} : { pid }) });
+    } catch (error) {
+      await this.launchResult({ request_id: request.request_id, ok: false, error: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
+    }
+  }
+
+  private async launchResult(body: Record<string, unknown>): Promise<void> {
+    const response = await this.fetchService("/api/queue/launcher/result", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`agent queue launcher returned ${response.status}`);
+  }
+}
+
+function unsupported(): Response {
+  return jsonResponse({ error: { code: "unsupported", message: "Agent queue requires the agent-queue service" } }, 501);
+}
+
+/** The Ovis auth and read-only gates run in dispatch before this thin service proxy. */
+export async function handleAgentQueueRequest(
+  request: Request,
+  pathname: string,
+  ctx: ServerContext,
+  bridge: AgentQueueBridgeLike | null,
+): Promise<Response | undefined> {
+  if (pathname !== "/api/queue" && !pathname.startsWith("/api/queue/")) return undefined;
+  setRequestRoute(pathname === "/api/queue" ? pathname : "/api/queue/:path");
+  if (!bridge) return unsupported();
+  if (pathname === "/api/queue/tasks" || pathname === "/api/queue/reorder" || pathname === "/api/queue/settings" || pathname === "/api/queue/launcher/result") ctx.timeout(request, 60);
+  if (pathname.endsWith("/events") || pathname.endsWith("/launcher")) ctx.timeout(request, 0);
+  if (/^\/api\/queue\/tasks\/[^/]+\/start$/u.test(pathname)) ctx.timeout(request, 75);
+  return bridge.handleRequest(request, pathname);
+}
+
+async function openQueueTab(folder: string, title?: string | null): Promise<string> {
+  if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Project folder does not exist: ${folder}`);
+  const hc = coreConnection();
+  const tabLabel = title ? truncateTabLabel(title) : "";
+  const targetKey = canonicalProjectKey(folder);
+  const [doc, snapshot] = await Promise.all([
+    hc.call("doc.get", { name: LAYOUT_DOC }).catch(() => null),
+    sessionSnapshot(),
+  ]);
+  const spaces = isRecord(doc?.value) && Array.isArray(doc.value["spaces"]) ? doc.value["spaces"] : [];
+  for (const space of spaces) {
+    if (!isRecord(space) || typeof space["id"] !== "string" || space["id"] === "" || typeof space["folder"] !== "string" || space["folder"].trim() === "") continue;
+    if (canonicalProjectKey(space["folder"]) !== targetKey) continue;
+    if (snapshot.workspaces.some((workspace) => workspace.workspace_id === space["id"])) {
+      const created = await tabCreate({ workspaceId: space["id"], cwd: folder, ...(tabLabel ? { label: tabLabel } : {}) });
+      return created.root_pane.pane_id;
+    }
+    const env = await coreTerminalEnv();
+    const spaceName = typeof space["name"] === "string" && space["name"].trim() !== "" ? space["name"].trim() : queueFolderName(folder) || folder;
+    const run = await hc.call("terminal.run", { keep: true, cwd: folder, labels: { [SEEN_LABEL]: "0", [SPACE_LABEL]: space["id"], [TAB_LABEL]: `ovis-${randomUUID()}`, [WORKSPACE_NAME_LABEL]: truncateTabLabel(spaceName) || spaceName, ...(tabLabel ? { [TAB_NAME_LABEL]: tabLabel } : {}) }, ...(Object.keys(env).length > 0 ? { env } : {}) });
+    return run.address;
+  }
+  for (const workspace of snapshot.workspaces) {
+    if (workspace.workspace_id === OTHER_WORKSPACE_ID) continue;
+    const workspaceFolder = workspace.worktree?.checkout_path ?? snapshot.panes.find((pane) => pane.workspace_id === workspace.workspace_id)?.cwd;
+    if (workspaceFolder && canonicalProjectKey(workspaceFolder) === targetKey) {
+      const created = await tabCreate({ workspaceId: workspace.workspace_id, cwd: folder, ...(tabLabel ? { label: tabLabel } : {}) });
+      return created.root_pane.pane_id;
+    }
+  }
+  const created = await workspaceCreate({ cwd: folder, label: truncateTabLabel(queueFolderName(folder)) || truncateTabLabel(folder) || "Project" });
+  if (tabLabel) await hc.call("terminal.label", { terminal: created.root_pane.pane_id, labels: { [TAB_NAME_LABEL]: tabLabel } }).catch(() => undefined);
+  return created.root_pane.pane_id;
+}
