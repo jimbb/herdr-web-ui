@@ -771,7 +771,11 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     waits.running(paneId, background, null, false);
     if (turn) waits.status(paneId, status);
     broadcastAll(paneStatus(paneId, status, { background_tasks: background }));
-    if (turn || waits.waiting(paneId) !== held) alert(paneId, alertStatus(status, waits.waiting(paneId)));
+    if (turn || waits.waiting(paneId) !== held) {
+      const effective = alertStatus(status, waits.waiting(paneId));
+      options.onQueuePaneStatus?.(paneId, effective, "omo", turn && rest === "failed" && status === "idle");
+      alert(paneId, effective);
+    }
     if (turn && rest === "failed" && status === "idle") push.onFailed(paneId).catch(logPushError);
   }
 
@@ -799,7 +803,11 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       if (turn) gjcWaits.status(paneId, status);
     }
     broadcastAll(paneStatus(paneId, status, agent === "gjc" ? { background_tasks: background } : {}));
-    if (turn || gjcWaiting(paneId) !== held) alert(paneId, agent === "gjc" ? alertStatus(status, waitingOn(paneId)) : status);
+    if (turn || gjcWaiting(paneId) !== held) {
+      const effective = agent === "gjc" ? alertStatus(status, waitingOn(paneId)) : status;
+      options.onQueuePaneStatus?.(paneId, effective, agent, turn && rest === "failed" && status === "idle");
+      alert(paneId, effective);
+    }
     if (turn && rest === "failed" && status === "idle") push.onFailed(paneId).catch(logPushError);
   }
 
@@ -831,8 +839,12 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     if (status === undefined) return;
     // a pane whose gjc transcript is read shows GJC's count: a Claude or OpenCode session that held it before counts nothing there
     broadcastAll(paneStatus(paneId, status, { background_tasks: gjc.tracks(paneId) ? gjc.backgroundOf(paneId) : running }));
-    if (changed) alert(paneId, alertStatus(status, waits.waiting(paneId)));
-    if (changed) claudeFailHeldEnds(paneId);
+    if (changed) {
+      const effective = alertStatus(status, waits.waiting(paneId));
+      options.onQueuePaneStatus?.(paneId, effective, agentNow.get(paneId) ?? null);
+      alert(paneId, effective);
+      claudeFailHeldEnds(paneId);
+    }
   }
 
   function waitsRanOut(): void {
@@ -844,7 +856,10 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       // a child whose own wait ended no longer holds its parent but for the grace
       retellChildParents(childHold.status(paneId, status, statusNow(), waits.waiting(paneId) || gjcWaiting(paneId)));
       broadcastAll(paneStatus(paneId, status));
-      alert(paneId, alertStatus(status, waitingOn(paneId)));
+      const effective = alertStatus(status, waitingOn(paneId));
+      // a wait's end is the turn's finish for the agent queue too (server/agent-queue.ts)
+      options.onQueuePaneStatus?.(paneId, effective, agentNow.get(paneId) ?? null);
+      alert(paneId, effective);
       claudeFailHeldEnds(paneId);
     }
   }
@@ -1265,6 +1280,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       pending.status(paneId, queueStatus(paneId, status)); drainPending(paneId);
       waits.status(paneId, status);
       broadcastAll(paneStatus(paneId, status));
+      options.onQueuePaneStatus?.(paneId, status, "codex", false);
       alert(paneId, status);
       return;
     }
@@ -1278,6 +1294,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     pending.status(paneId, queueStatus(paneId, status)); drainPending(paneId);
     waits.status(paneId, status);
     broadcastAll(paneStatus(paneId, status));
+    options.onQueuePaneStatus?.(paneId, status, "codex", true);
     alert(paneId, status);
     if (toldFailures.has(paneId)) notifyToldFailure(paneId);
     else push.onFailed(paneId).catch(logPushError);
@@ -1392,6 +1409,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
         // the tracker's remembered working is what its events already told the queue, and no reading of a new turn
         if (read || status !== "working") pending.baseline(pane.pane_id, queueStatus(pane.pane_id, status), askedAt);
         drainPending(pane.pane_id);
+        options.onQueuePaneStatus?.(pane.pane_id, alertStatus(status, waitingOn(pane.pane_id)), pane.agent ?? null);
       }
       // a known parent whose hold the snapshot changed (a working child it lists): told as a status of its own
       retellChildParents(holdChanged, projected);
@@ -1415,6 +1433,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       for (const pane of panes) {
         if (!newer.has(pane.pane_id)) pending.baseline(pane.pane_id, queueStatus(pane.pane_id, settled(pane)), askedAt);
         drainPending(pane.pane_id);
+        options.onQueuePaneStatus?.(pane.pane_id, alertStatus(settled(pane), waitingOn(pane.pane_id)), pane.agent ?? null);
       }
       for (const pane of panes) if (!newer.has(pane.pane_id) && (pane.agent === "claude" || pane.agent === "opencode" || holdsTaskTurn(pane.agent))) waits.status(pane.pane_id, settled(pane));
       push.resync(panes.map((pane) => ({ ...pane, agent_status: cards.status(pane.pane_id, alertStatus(settled(pane), waitingOn(pane.pane_id))) })), newer);
