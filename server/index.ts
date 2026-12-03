@@ -285,6 +285,7 @@ export function createServer(
     sidecar?: boolean | (() => boolean);
     shellAgents?: ShellAgentLocator;
     agentDetector?: AgentDetector;
+    agentQueue?: AgentQueueService | null;
   } = {},
 ): ServerInstance {
   // resolved once: a merge can give the old dir files of its own, after which resolving again could name the other dir
@@ -654,9 +655,9 @@ export function createServer(
   // the credential it registered as its token: that server applies its own rows, so it gets every snapshot whole.
   const shownSnapshot = <S extends SessionSnapshot>(snapshot: S): S => options.bridgeOnly ? snapshot : snapshotWithoutHiddenTokens(herdrSidebar.get(), snapshot);
   const browserSnapshot = options.profile === "machine" ? <S extends SessionSnapshot>(snapshot: S): S => machineSnapshot(shownSnapshot(snapshot)) : shownSnapshot;
-  const agentQueue = capabilities().agentQueue && hcMachine() === null
+  const agentQueue = options.agentQueue ?? (capabilities().agentQueue && hcMachine() === null
     ? new AgentQueueService({ stateDir, getPreferences: () => preferences.get() })
-    : null;
+    : null);
   let agentTools: AgentToolHub | null = null;
   const core = createCore({ options: { ...options, acp, codexServers, stateDir, serverBrowser, serverBrowserFeature: () => serverBrowser === null ? null : browserProgram() === null ? "server-browser-download" : "server-browser", openCodeState, orderSequence, ...(options.profile === "machine" ? { herdrFailure: machineFailure } : {}), serverId: () => ovisRelay.serverId(), seenMoved: (from, to, renumber) => { void seen.moved(LOCAL_MACHINE, from, to, renumber).catch((error) => console.warn("seen: could not carry local reads:", error)); },
     hookContextOf: (paneId, kind) => approvals.contextOf(paneId, kind),

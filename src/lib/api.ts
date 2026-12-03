@@ -2,6 +2,7 @@ import { noteLocalCatalogPlatform } from "./localPlatform.ts";
 import { apiFetch } from "./api-request-id.ts";
 import { CompactAgentsError, expandMachine, type WireMachine } from "../../shared/compact-agents.ts";
 import { parsePreferencesConflict, type PreferencesConflict, type PreferencesPut, type SharedPreferences } from "../../shared/preferences.ts";
+import type { QueueCreateTaskRequest, QueueReorderRequest, QueueSnapshot, QueueUpdateSettingsRequest, QueueUpdateTaskRequest } from "../../shared/agent-queue.ts";
 import type { AlertWebhookSave, AlertWebhookView } from "../../shared/alert-webhook.ts";
 import type { SeenFinish, SeenPresentation } from "../../shared/seen.ts";
 import type { MemoryView } from "../../shared/memory.ts";
@@ -905,11 +906,21 @@ export interface HealthInfo {
   herdr_core?: HerdrCoreFacts;
   /** a driving owner only; absent from an older server */
   herdr_runtime?: HerdrRuntimeFacts;
+  agent_queue?: boolean;
 }
 
 export async function fetchHealth(): Promise<HealthInfo> {
   return await getJson<HealthInfo>("/api/health");
 }
+
+function readQueueSnapshot(payload: QueueSnapshot | { queue: QueueSnapshot }): QueueSnapshot { return "queue" in payload ? payload.queue : payload; }
+export async function fetchQueue(): Promise<QueueSnapshot> { return readQueueSnapshot(await getJson<QueueSnapshot | { queue: QueueSnapshot }>("/api/queue", { cache: "no-store" })); }
+export async function createQueueTask(request: QueueCreateTaskRequest): Promise<QueueSnapshot> { return readQueueSnapshot(await (await sendJson("/api/queue/tasks", "POST", request)).json() as { queue: QueueSnapshot }); }
+export async function updateQueueTask(id: string, request: QueueUpdateTaskRequest): Promise<QueueSnapshot> { return readQueueSnapshot(await (await sendJson(`/api/queue/tasks/${encodeURIComponent(id)}`, "PATCH", request)).json() as { queue: QueueSnapshot }); }
+export async function deleteQueueTask(id: string): Promise<QueueSnapshot> { return readQueueSnapshot(await (await sendJson(`/api/queue/tasks/${encodeURIComponent(id)}`, "DELETE", {})).json() as { queue: QueueSnapshot }); }
+export async function startQueueTask(id: string): Promise<QueueSnapshot> { return readQueueSnapshot(await (await sendJson(`/api/queue/tasks/${encodeURIComponent(id)}/start`, "POST", {})).json() as { queue: QueueSnapshot }); }
+export async function reorderQueueTasks(request: QueueReorderRequest): Promise<QueueSnapshot> { return readQueueSnapshot(await (await sendJson("/api/queue/reorder", "POST", request)).json() as { queue: QueueSnapshot }); }
+export async function updateQueueSettings(request: QueueUpdateSettingsRequest): Promise<QueueSnapshot> { return readQueueSnapshot(await (await sendJson("/api/queue/settings", "PATCH", request)).json() as { queue: QueueSnapshot }); }
 
 /**
  * POST /api/auth. Resolves once the server has set its HttpOnly session cookie;

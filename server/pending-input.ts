@@ -265,6 +265,10 @@ export class PendingInputs<Owner, Lease> {
 
   holds(paneId: string): boolean { return [...this.records.values()].some((item) => item.paneId === paneId); }
 
+  private blocksQueue(item: PendingRecord<Owner, Lease>): boolean {
+    return item.message.state === "uncertain" && !this.reviewOnly.has(item);
+  }
+
   nextFor(paneId: string, allowStatus: (item: PendingRecord<Owner, Lease>, status: AgentStatus | undefined) => boolean = (_item, status) => ready(status)): PendingRecord<Owner, Lease> | null {
     if (this.gates.has(paneId)
       || [...this.records.values()].some((item) => item.paneId === paneId && (item.inFlight || item.message.state === "uncertain"))) return null;
