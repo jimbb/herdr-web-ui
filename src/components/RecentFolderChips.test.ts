@@ -19,7 +19,6 @@ it("keeps room for the +N chip while more folders wait to be shown, even when ev
   expect(chipsThatFit([300], 40, 8, 200, true)).toBe(1);
   expect(chipsThatFit([], 40, 8, 200, true)).toBe(0);
 });
-<<<<<<< HEAD
 
 describe("the swipe row's keyboard focus", () => {
   const folders = Array.from({ length: 23 }, (_, index) => `/folder-${index + 1}`);
@@ -98,5 +97,3 @@ describe("the swipe row's keyboard focus", () => {
     expect(visible).toBe("/folder-1");
   });
 });
-=======
->>>>>>> 7e8572683 (feat(new-workspace): offer ten recent folders and load ten more on request)
