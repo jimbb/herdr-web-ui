@@ -10,9 +10,6 @@ import { normalizeQueueFolder } from "../../shared/agent-queue.ts";
 import { HC_OTHER_WORKSPACE_ID } from "../../shared/machines.ts";
 import type { CreateTabRequest, CreateWorkspaceRequest, HerdrWorkspace, SessionSnapshot, WorkspaceCreated } from "../../shared/protocol.ts";
 import type { LaunchModes } from "./agentLaunchMode.ts";
-import { normalizeQueueFolder } from "../../shared/agent-queue.ts";
-import { HC_OTHER_WORKSPACE_ID } from "../../shared/machines.ts";
-import type { CreateTabRequest, CreateWorkspaceRequest, HerdrWorkspace, SessionSnapshot, WorkspaceCreated } from "../../shared/protocol.ts";
 import { firstPromptDelivery, launchAgent, launchCapabilities, launchChoiceFault } from "./agentLaunchMode.ts";
 
 export interface NewSessionFields {
