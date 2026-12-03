@@ -285,6 +285,7 @@ export function createServer(
     sidecar?: boolean | (() => boolean);
     shellAgents?: ShellAgentLocator;
     agentDetector?: AgentDetector;
+    agentQueue?: AgentQueueService | null;
   } = {},
 ): ServerInstance {
   // resolved once: a merge can give the old dir files of its own, after which resolving again could name the other dir
