@@ -326,9 +326,12 @@ export async function handleAgentQueueRequest(
 ): Promise<Response | undefined> {
   if (pathname !== "/api/queue" && !pathname.startsWith("/api/queue/")) return undefined;
   setRequestRoute(pathname === "/api/queue" ? pathname : "/api/queue/:path");
+  if (pathname === "/api/queue/launcher" || pathname.startsWith("/api/queue/launcher/")) {
+    return jsonResponse({ error: { code: "not_found", message: `unknown endpoint ${pathname}` } }, 404);
+  }
   if (!bridge) return unsupported();
-  if (pathname === "/api/queue/tasks" || pathname === "/api/queue/reorder" || pathname === "/api/queue/settings" || pathname === "/api/queue/launcher/result") ctx.timeout(request, 60);
-  if (pathname.endsWith("/events") || pathname.endsWith("/launcher")) ctx.timeout(request, 0);
+  if (pathname === "/api/queue/tasks" || pathname === "/api/queue/reorder" || pathname === "/api/queue/settings") ctx.timeout(request, 60);
+  if (pathname.endsWith("/events")) ctx.timeout(request, 0);
   if (/^\/api\/queue\/tasks\/[^/]+\/start$/u.test(pathname)) ctx.timeout(request, 75);
   return bridge.handleRequest(request, pathname);
 }

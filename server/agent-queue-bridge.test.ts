@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { QueueSnapshot } from "../shared/agent-queue.ts";
-import { AgentQueueBridge } from "./agent-queue-bridge.ts";
+import { AgentQueueBridge, handleAgentQueueRequest } from "./agent-queue-bridge.ts";
 
 const snapshot: QueueSnapshot = {
   version: 1,
@@ -93,5 +93,29 @@ describe("agent queue bridge", () => {
     const result = sent.find((request) => new URL(request.url).pathname.endsWith("/launcher/result"));
     expect(result).toBeDefined();
     expect(await result!.json()).toEqual({ request_id: "r1", ok: true, pane_id: "p-queue", pid: 42 });
+  });
+
+  it("refuses internal launcher routes in the public /api/queue* proxy with 404", async () => {
+    let forwarded = 0;
+    const bridge = new AgentQueueBridge({
+      token: "service-token",
+      getPreferences: () => ({ revision: 0, settings: {} }),
+      fetch: async () => { forwarded += 1; return new Response(null, { status: 204 }); },
+    });
+    const ctx = { timeout: () => {} } as never;
+    for (const [method, path] of [
+      ["GET", "/api/queue/launcher"],
+      ["POST", "/api/queue/launcher/result"],
+      ["POST", "/api/queue/launcher/status"],
+      ["POST", "/api/queue/launcher/moved"],
+      ["POST", "/api/queue/launcher/answered"],
+    ] as const) {
+      const response = await handleAgentQueueRequest(new Request(`http://ovis.test${path}`, { method }), path, ctx, bridge);
+      expect(response?.status).toBe(404);
+      expect(await response?.json()).toMatchObject({ error: { code: "not_found" } });
+      const withoutBridge = await handleAgentQueueRequest(new Request(`http://ovis.test${path}`, { method }), path, ctx, null);
+      expect(withoutBridge?.status).toBe(404);
+    }
+    expect(forwarded).toBe(0);
   });
 });
