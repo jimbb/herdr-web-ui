@@ -1,20 +1,27 @@
 import { tally, usageCounters } from "../lib/usageCounters.ts";
 import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
-import { Ellipsis, ListFilter, Monitor, Plus, Search, Terminal, TriangleAlert, X } from "lucide-react";
+import { Ellipsis, FolderOpen, ListFilter, ListOrdered, Monitor, Plus, Search, Terminal, TriangleAlert, X } from "lucide-react";
 
+import type { QueueSnapshot } from "../../shared/agent-queue.ts";
 import type { Machine } from "../../shared/machines.ts";
 import type { AgentStatus } from "../../shared/protocol.ts";
-import { heldOrder, INBOX_FILTERS, inboxEmpty, inboxFiltered, inboxKey, inboxOrder, inboxSearched, inboxSinceAt, inboxStatus, inboxWords, plainWords, type InboxFilter } from "../lib/agentInbox.ts";
+import { INBOX_FILTERS, inboxEmpty, inboxFiltered, inboxHeldEntries, inboxKey, inboxNesting, inboxQueue, inboxQueueSearched, inboxRoster, inboxSearched, inboxSections, inboxSinceAt, inboxStatus, inboxWords, plainWords, type InboxFilter } from "../lib/agentInbox.ts";
+import { inboxQueueState } from "../lib/agentQueue.ts";
+import { closePane as closeMachinePane, routeMissing } from "../lib/api.ts";
 import { agentGroup, type AgentRow } from "../lib/agentRoster.ts";
-import { reportedSince, stateSince } from "../lib/agentStateSince.ts";
-import { connectionWord as wordFor, type HeaderConnection } from "../lib/headerConnection.ts";
+import { stateSince } from "../lib/agentStateSince.ts";
+import type { HeaderConnection } from "../lib/headerConnection.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
 import { inboxAsks, inboxRowLine, inboxStateWord } from "../lib/inboxRow.ts";
+import { paneCloseNeedsConfirm, usePaneClose } from "../lib/paneClose.ts";
+import { usePaneLockChecker } from "../lib/paneLocks.ts";
 import { PanePressContext } from "../lib/paneSubmitContext.ts";
 import { agentName } from "../lib/runtimeMove.ts";
 import { useSettings } from "../lib/settings.ts";
+import { sidebarPinKey } from "../lib/sidebarPins.ts";
 import { knownStatus } from "../lib/status.ts";
 import { useAnnouncedText } from "../lib/useAnnouncedText.ts";
+import { userErrorMessage, type UserError } from "../lib/userError.ts";
 import { SHEET_QUERY } from "../lib/sheets.ts";
 import type { SidebarActivity } from "../lib/sidebarActivity.tsx";
 import { agentContext, agentTabName, paneMark } from "../lib/sidebarAgents.ts";
@@ -25,9 +32,9 @@ import { summaryTargets, useInboxSummaries, type RowSummary, type SummaryReads }
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
 import { shownTabLabels, subscribeTabLabels } from "../lib/tabLabels.ts";
 import { AgentMark } from "./AgentMark.tsx";
-import { agentRowTitle, blockedNote, inboxRowTopic, stateAge } from "./AgentSidebar.tsx";
-import { MachineHeader, useMachineFold } from "./MachineHeader.tsx";
-import { machineDotState, STATE_WORD } from "./MachineSidebar.tsx";
+import { blockedNote, inboxRowTitle, stateAge } from "./AgentSidebar.tsx";
+import { InboxQueueRow } from "./InboxQueueRow.tsx";
+import { PaneCloseConfirm } from "./PaneCloseConfirm.tsx";
 import { RowMenu } from "./RowMenu.tsx";
 import { compactWorktreeName, StatusBadge } from "./Sidebar.tsx";
 import "./InboxList.css";
@@ -54,7 +61,9 @@ export interface InboxListProps {
   focus: { opening: number; taken: RefObject<number>; row?: string | null };
   current?: string | null;
   onOpen(machineId: string, paneId: string): void;
+  queue?: { snapshot: QueueSnapshot; onOpen(taskId: string): void; onChange(next: QueueSnapshot): void };
   onNew(machineId: string): void;
+  onClosed?(machineId: string, paneId: string): void;
   questionReads: QuestionReads;
   summaryReads: SummaryReads;
   more?: InboxMore;
@@ -83,21 +92,49 @@ export function InboxAvatar({ mark }: { mark: string | null }) {
   );
 }
 
-export function InboxList({ ref, machines, activity, watching, wide, filter, onFilter, query, onQuery, scroll, focus, current = null, onOpen, onNew, questionReads, summaryReads, more, note, connection = null, failure = null }: InboxListProps) {
+/**
+ * The inbox mode's list: every shown PC's agents, the ones that need the reader first, each a row of two lines.
+ * Agent rows open chat; queue rows open the task in Agent Queue.
+ */
+export function InboxList({ ref, machines, activity, watching, wide, filter, onFilter, query, onQuery, scroll, focus, current = null, onOpen, queue, onNew, onClosed, questionReads, summaryReads, more, note, connection = null, failure = null }: InboxListProps) {
   const t = useT();
   const pressPane = useContext(PanePressContext);
+  const paneLocked = usePaneLockChecker();
+  const [rowError, setRowError] = useState<UserError | null>(null);
+  const [queueBusy, setQueueBusy] = useState(false);
+  const queueInFlight = useRef(false);
+  const runQueueAction = async (mutation: () => Promise<QueueSnapshot>, restoreFocus?: () => void): Promise<void> => {
+    if (!queue || watching || queueInFlight.current) return;
+    queueInFlight.current = true;
+    setQueueBusy(true);
+    setRowError(null);
+    try {
+      const next = await mutation();
+      restoreFocus?.();
+      queue.onChange(next);
+    } catch (reason) {
+      setRowError(userErrorMessage(reason));
+    } finally {
+      queueInFlight.current = false;
+      setQueueBusy(false);
+    }
+  };
   const root = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const searchToggle = useRef<HTMLButtonElement>(null);
-  const { settings, resolvedLanguage } = useSettings();
+  const { settings, resolvedLanguage, update } = useSettings();
+  // at a phone's width a menu of the list's is a sheet, a dialog (RowMenu): its button says which
   const popup = useMediaQuery(SHEET_QUERY) ? "dialog" : "menu";
-  const { agentGroupSort: sort, autoTabNames, sidebarRows, statusIndicators } = settings;
+  // within a state, the Agents list's own order (Settings → Within a state), names as its rows draw them
+  const { agentGroupSort: sort, autoTabNames, inboxGrouping, statusIndicators } = settings;
   const firstLines = useSyncExternalStore(subscribeTabLabels, shownTabLabels, shownTabLabels);
   const autoLabels = autoTabNames ? firstLines : null;
-  const all = useMemo(() => inboxOrder(machines, activity, { sort, name: (row) => agentRowTitle(row, sidebarRows === "one").drawn }), [machines, activity, sort, sidebarRows]);
+  const all = useMemo(() => inboxRoster(machines, activity), [machines, activity]);
+  const tasks = queue?.snapshot.tasks;
+  const queued = useMemo(() => inboxQueue(tasks ?? [], all), [tasks, all]);
   const questions = useInboxQuestions(questionReads, questionTargets(all, activity));
-  const summaries = useInboxSummaries(summaryReads, summaryTargets(all, activity), focus.opening);
+  const summaries = useInboxSummaries(summaryReads, summaryTargets(all, activity));
   const stamps = useAgentStateStamps();
   const [tick, setTick] = useState(0);
   const wordsOf = (row: AgentRow): string | null => {
@@ -108,9 +145,8 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
       question: questions.get(key) ?? null, plan: online ? row.entry.pane.plan : undefined, last: lastWords(summaries.get(key), t),
     });
   };
-  // the tab title a row draws is found too, a learned one included (no snapshot label holds it)
-  const searchedWords = (row: AgentRow): string | null => [inboxRowTopic(row, autoLabels), wordsOf(row)].filter((part) => part !== null).join("\n") || null;
-  const found = inboxSearched(inboxFiltered(all, filter, activity), query, machines, t, searchedWords);
+  const found = inboxSearched(inboxFiltered(all, filter, activity), query, machines, t, wordsOf);
+  const queueFound = inboxQueueSearched(queued.entries, filter, query);
 
   // a state change never moves a row under a finger or the keyboard's focus (AgentSidebar.tsx): while either is in
   // the list, rows keep the order last drawn; the reader's own doing (a filter, a query) draws them as they are at
@@ -125,12 +161,16 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
     pressTimer.current = setTimeout(() => { pressTimer.current = null; setPressHeld(false); }, PRESS_HOLD_MS);
   };
   useEffect(() => () => { if (pressTimer.current !== null) clearTimeout(pressTimer.current); }, []);
-  const readerKey = `${filter}\n${query}`;
+  const readerKey = `${inboxGrouping}\n${filter}\n${query}`;
   const kept = useRef<{ readerKey: string; order: readonly string[] } | null>(null);
   const holding = (focusIn || pressHeld) && kept.current?.readerKey === readerKey;
-  const shown = holding ? heldOrder(found, inboxKey, kept.current?.order ?? []) : found;
+  const sections = inboxSections(found, queueFound, machines, activity, inboxGrouping, { sort, name: (row) => inboxRowTitle(row, autoLabels) });
+  if (holding && kept.current) for (const section of sections) section.entries = inboxHeldEntries(section.entries, kept.current.order);
+  const displayed = sections.flatMap(({ entries }) => entries);
+  const shown = displayed.flatMap((entry) => entry.kind === "agent" ? [entry.row] : []);
+  const nesting = inboxNesting(shown);
   useEffect(() => {
-    if (!holding) kept.current = { readerKey, order: shown.map(inboxKey) };
+    if (!holding) kept.current = { readerKey, order: displayed.map(({ key }) => key) };
   });
 
   const restoring = useRef<number | null>(scroll.current);
@@ -148,14 +188,75 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
     if (node === null || restoring.current === null) return;
     node.scrollTop = restoring.current;
     if (node.scrollTop === restoring.current) restoring.current = null;
-  }, [questions, summaries]);
+  }, [questions, summaries, tasks]);
+  // The list takes the focus once for each time it opens. One only drawn again for another width finds its opening's
+  // focus taken, and leaves the focus where it is: in the composer of the thread it now stands beside. Opened by
+  // Back from a thread, it gives the focus to that thread's row while it still draws it: the reader's place.
   const { opening, taken, row: returnTo = null } = focus;
   const rowNodes = useRef(new Map<string, HTMLButtonElement>());
+  const itemNodes = useRef(new Map<string, HTMLLIElement>());
+  const closedKeys = useRef(new Set<string>());
+  const pendingFocus = useRef(new Map<string, { neighbors: readonly string[]; viaKeyboard: boolean }>());
+  useEffect(() => {
+    const live = new Set(all.map(inboxKey));
+    for (const key of closedKeys.current) if (!live.has(key) && key !== returnTo) closedKeys.current.delete(key);
+  }, [all, returnTo]);
   useLayoutEffect(() => {
     if (taken.current === opening) return;
     taken.current = opening;
+    // When closing the open wide thread brings the list back, focus already moved off that doomed row.
+    if (returnTo !== null && closedKeys.current.has(returnTo)) return;
     ((returnTo === null ? undefined : rowNodes.current.get(returnTo)) ?? root.current)?.focus({ preventScroll: true });
   }, [opening, taken]);
+
+  const { closing, clearClosing, requestClose, confirmClosing } = usePaneClose({
+    closePane: closeMachinePane,
+    roster: machines,
+    isLive: (machineId, paneId) => {
+      const machine = machines.find((candidate) => candidate.id === machineId);
+      return machine?.state === "connected" && machine.snapshot?.panes.some((pane) => pane.pane_id === paneId) === true;
+    },
+    isLocked: paneLocked,
+    watching,
+    onBeforeImmediate: () => setRowError(null),
+    onSuccess: (machineId, paneId) => {
+      const key = sidebarPinKey(machineId, paneId);
+      closedKeys.current.add(key);
+      const focusPlan = pendingFocus.current.get(key);
+      pendingFocus.current.delete(key);
+      onClosed?.(machineId, paneId);
+      const active = typeof document === "undefined" ? null : document.activeElement;
+      const itemNode = itemNodes.current.get(key);
+      const inClosingItem = itemNode !== undefined && active !== null && active !== undefined
+        && (active === itemNode || (typeof itemNode.contains === "function" && itemNode.contains(active as Node)));
+      const inConfirmDialog = active !== null && active !== undefined
+        && typeof (active as Element).closest === "function"
+        && (active as Element).closest(".confirm-dialog") !== null;
+      const dropped = active === null || active === undefined || active === document.body;
+      if (focusPlan && (inClosingItem || inConfirmDialog || dropped)) {
+        if (focusPlan.viaKeyboard) {
+          const nextKey = focusPlan.neighbors.find((candidate) => candidate !== key && rowNodes.current.has(candidate));
+          const target = (nextKey ? rowNodes.current.get(nextKey) : undefined) ?? root.current;
+          target?.focus({ preventScroll: true });
+        } else {
+          root.current?.focus({ preventScroll: true });
+        }
+      }
+    },
+    onError: (reason, machineId, paneId) => {
+      pendingFocus.current.delete(sidebarPinKey(machineId, paneId));
+      if (routeMissing(reason)) {
+        setRowError({ message: t("This PC's bridge does not offer this yet"), detail: null });
+        return;
+      }
+      const err = userErrorMessage(reason);
+      setRowError({ message: t("Close failed: {reason}", { reason: err.message }), detail: err.detail });
+    },
+  });
+  const cancelClosing = (): void => {
+    if (closing) pendingFocus.current.delete(sidebarPinKey(closing.machineId, closing.pane.pane_id));
+    clearClosing();
+  };
 
   const [pcMenu, setPcMenu] = useState<HTMLElement | null>(null);
   const [filterMenu, setFilterMenu] = useState<HTMLElement | null>(null);
@@ -163,14 +264,14 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
   const searchOpen = !wide || searchAsked || query !== "";
   useLayoutEffect(() => { if (wide && searchAsked) search.current?.focus(); }, [wide, searchAsked]);
 
+  const severalPcs = machines.length > 1;
   const rows = shown.map((row) => {
     const { machine, entry } = row;
     const { pane, workspace, tab } = entry;
     const online = machine.state === "connected";
     const status = inboxStatus(row, activity);
     const group = agentGroup(status);
-    const title = agentRowTitle(row, false).title;
-    const topic = inboxRowTopic(row, autoLabels);
+    const title = inboxRowTitle(row, autoLabels);
     const tabs = machine.snapshot?.tabs.filter((candidate) => candidate.workspace_id === workspace.workspace_id) ?? [];
     const place = agentContext({
       agentLabel: null, title, markAgent: null, machineName: null,
@@ -182,10 +283,10 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
     const summary = summaries.get(key);
     const failed = online && group === "done" && summary?.failed === true;
     const state = !online ? t("Offline") : failed ? t("Turn failed") : inboxStateWord(group, t);
-    const line = inboxRowLine({ online, group, words: wordsOf(row), place, failed }, t);
+    const line = inboxRowLine({ online, group, words: wordsOf(row), place, machine: severalPcs ? machine.name : null, failed }, t);
     return {
-      key, machine, pane, online, status, group, title, topic, line, failed, mark: paneMark(entry) ?? "", kind, state,
-      asks: online && inboxAsks(group), since: online ? reportedSince(pane, group) ?? inboxSinceAt(group, summary, group === "blocked" ? stateSince(stamps, machine.id, pane.pane_id, pane.terminal_id, "blocked") : null) : null,
+      key, machine, pane, online, status, group, title, line, failed, mark: paneMark(entry) ?? "", kind, state,
+      asks: online && inboxAsks(group), since: online ? inboxSinceAt(group, summary, group === "blocked" ? stateSince(stamps, machine.id, pane.pane_id, pane.terminal_id, "blocked") : null) : null,
     };
   });
   const timed = rows.some((row) => row.since !== null);
@@ -199,8 +300,15 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
   const connected = machines.filter((machine) => machine.state === "connected");
   const offerNew = !watching && connected.length > 0;
   useEffect(() => { if (connected.length < 2) setPcMenu(null); }, [connected.length]);
-  const emptyWhy = inboxEmpty(machines, all.length, rows.length);
-  const failed = failure !== null && all.length === 0 ? failure : null;
+  const total = all.length + queued.entries.length;
+  const emptyWhy = inboxEmpty(machines, total, displayed.length);
+  // The mode's own three empty states, each saying what happened and, where there is something to do, what, on a
+  // line of its own: the round plus starts a workspace, and is named only where it is drawn. None says what the
+  // rows are: the mode's chrome does not.
+  // a load that failed with no row to show says so, with its cause and a way to try again, where a load in flight
+  // says Loading… and a roster with nothing running says so: a failure is never taken for either
+  const failed = failure !== null && total === 0 ? failure : null;
+  // a Retry's read on its way, from the press until that read ends: Retry takes no other press meanwhile
   const [retrying, setRetrying] = useState(false);
   const retry = (): void => {
     if (retrying || failed === null) return;
@@ -258,7 +366,7 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
       <Plus aria-hidden="true" />
     </button>
   );
-  const filterWord = (value: InboxFilter): string => value === "all" ? t("All") : value === "queued" ? t("Queued") : inboxStateWord(value, t);
+  const filterWord = (value: InboxFilter): string => value === "all" ? t("All") : value === "queued" ? inboxQueueState(t) : inboxStateWord(value, t);
   const filterLabel = filter === "all" ? t("Filter by state") : t("Filter by state: {state}", { state: filterWord(filter) });
   const filterButton = (
     <button type="button" className={`icon-button inbox-round inbox-filter-toggle${filter === "all" ? "" : " is-on"}`} aria-label={filterLabel} title={filterLabel}
@@ -266,7 +374,18 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
       <ListFilter aria-hidden="true" />
     </button>
   );
-  const connectionWord = useAnnouncedText(connection === null ? null : wordFor(connection, t));
+  const byProject = inboxGrouping === "project";
+  const groupLabel = t("Group by project");
+  const groupButton = (
+    <button type="button" className={`${wide ? "btn btn-ghost" : "icon-button inbox-round"} inbox-group-toggle`} aria-label={groupLabel} title={groupLabel} aria-pressed={byProject}
+      onClick={() => update({ inboxGrouping: byProject ? "state" : "project" })}>
+      <FolderOpen aria-hidden="true" />
+      {wide && <span>{groupLabel}</span>}
+    </button>
+  );
+  // The connection's word, in the document before its words (lib/useAnnouncedText.ts) and drawn by nothing while there
+  // is none: a phone's line, between its two top controls.
+  const connectionWord = useAnnouncedText(connection === null ? null : t(connection === "connected" ? "Connected" : "Reconnecting…"));
   const connectionLine = <p className={connectionWord === null ? "visually-hidden" : "inbox-connection"} role="status">{connectionWord}</p>;
   const moreButton = more && (
     <button type="button" className="icon-button inbox-round inbox-more" aria-label={more.label} title={more.label}
@@ -275,38 +394,7 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
     </button>
   );
 
-  const drawRow = (row: (typeof rows)[number]) => {
-    const open = wide && row.key === current;
-    const words = <span className="inbox-words" dir="auto">{row.line}</span>;
-    const age = row.since === null ? null : stateAge(now - row.since);
-    const at = row.since === null ? null : new Date(row.since);
-    const spoken = [row.kind ? agentName(row.kind) : null, row.title, row.topic, row.state, row.line === row.state ? null : row.line, age].filter((part) => part !== null).join(", ");
-    return (
-      <li key={row.key} className={`inbox-item${row.online ? "" : " is-offline"}${row.asks ? " is-asking" : ""}${open ? " is-current" : ""}`} data-machine={row.machine.id} data-pane={row.pane.pane_id} data-state={row.group}>
-        <button type="button" className="inbox-row" disabled={!row.online} aria-label={spoken} aria-current={open ? "true" : undefined}
-          ref={(node) => { if (node) rowNodes.current.set(row.key, node); else rowNodes.current.delete(row.key); }}
-          title={wide ? [row.title, row.topic, row.line, at === null ? null : `${age} · ${at.toLocaleString(resolvedLanguage)}`].filter((part) => part !== null).join("\n") : undefined}
-          onPointerDown={(event) => { if (event.button === 0 && row.online) pressPane?.(row.machine.id, row.pane.pane_id); }}
-          onClick={() => { tally(() => usageCounters.paneUse("inbox_open", row.machine.id)); onOpen(row.machine.id, row.pane.pane_id); }}>
-          <InboxAvatar mark={row.mark} />
-          <span className="inbox-body">
-            <span className="inbox-line">
-              <span className="inbox-name">{row.title}</span>
-              {row.topic !== null && <span className="inbox-topic" dir="auto">{row.topic}</span>}
-              {at !== null && <time className="inbox-time" dateTime={at.toISOString()} title={at.toLocaleString(resolvedLanguage)}>{age}</time>}
-            </span>
-            {wide ? words : <span className="inbox-sub">{words}{stateMark(row.status, row.failed, row.state)}</span>}
-          </span>
-          {wide && stateMark(row.status, row.failed, row.state)}
-        </button>
-      </li>
-    );
-  };
-  // several PCs: each one's rows under its own header, in the PCs' order, as the sidebar draws them (MachineHeader.tsx)
-  const groups = machines.length > 1 ? machines.flatMap((machine) => {
-    const own = rows.filter((row) => row.machine.id === machine.id);
-    return own.length === 0 ? [] : [{ machine, rows: own }];
-  }) : null;
+  const rowIndexes = new Map(rows.map((row, index) => [row.key, index]));
 
   return (
     <section className={`mode-inbox${wide ? " is-wide" : ""}`} aria-label={t("Agent inbox")} tabIndex={-1} ref={root}
@@ -324,10 +412,20 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
           {moreButton}
           {note}
           {connectionLine}
+          {groupButton}
           {newButton}
         </>}
       </div>
+      {wide && <div className="inbox-group-head">{groupButton}</div>}
       <div className="inbox-scroll" ref={scroller} onScroll={(event) => { if (restoring.current === null) scroll.current = event.currentTarget.scrollTop; }}>
+        {rowError && (
+          <div className="inbox-close-error" role="alert">
+            <span className="inbox-close-error-text">{rowError.message}{rowError.detail !== null && <><br /><code>{rowError.detail}</code></>}</span>
+            <button type="button" className="icon-button inbox-close-error-dismiss" aria-label={t("Dismiss")} onClick={() => setRowError(null)}>
+              <X aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {failed !== null ? (
           <div className="inbox-failed">
             {retrying ? (
@@ -350,11 +448,71 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
             </button>
           </div>
         ) : empty !== null ? <p className="inbox-empty" role="status">{empty.flatMap((line, at) => [...(at > 0 ? [" "] : []), <span key={line}>{line}</span>])}</p> : (
-          <div className="inbox-groups" onPointerDown={holdAfterPress} onTouchEnd={holdAfterPress}
-            onFocus={(event) => setFocusIn(event.target.matches(":focus-visible"))} onBlur={(event) => { if (!(typeof Node === "function" && event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFocusIn(false); }}>
-            {groups === null ? <ul className="inbox-rows">{rows.map(drawRow)}</ul>
-              : groups.map((group) => <InboxMachineGroup key={group.machine.id} machine={group.machine} rows={group.rows.length}>{group.rows.map(drawRow)}</InboxMachineGroup>)}
-          </div>
+          <ul className="inbox-rows" onPointerDown={holdAfterPress} onTouchEnd={holdAfterPress}
+            onFocus={(event) => setFocusIn(event.target.matches?.(":focus-visible") ?? false)} onBlur={(event) => { if (!(typeof Node === "function" && event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFocusIn(false); }}>
+            {sections.flatMap(({ key, name, entries }) => [
+              ...(name === null ? [] : [
+                <li className="inbox-project" key={`project:${key}`}><h2 dir="auto">{name}</h2>
+                  <span>{t("Agents: {agents} · Tasks: {tasks}", { agents: entries.filter((entry) => entry.kind === "agent").length, tasks: entries.filter((entry) => entry.kind === "queue").length })}</span>
+                </li>,
+              ]),
+              ...entries.map((entry) => {
+              if (entry.kind === "queue") return queue && <InboxQueueRow key={entry.key} entry={entry} popup={popup} watching={watching} busy={queueBusy} onOpen={queue.onOpen} onAction={runQueueAction} list={root} />;
+              const rowIndex = rowIndexes.get(entry.key)!;
+              const row = rows[rowIndex]!;
+              const open = wide && row.key === current;
+              const closeOffered = !watching && row.online && !paneLocked(row.machine.id, row.pane.pane_id);
+              const words = <span className="inbox-words" dir="auto">{row.line}</span>;
+              const age = row.since === null ? null : stateAge(now - row.since);
+              const at = row.since === null ? null : new Date(row.since);
+              const { depth = 0, parent } = nesting.get(row.key) ?? {};
+              const queueTag = queued.running.has(row.key) ? t("Queue") : null;
+              const startedBy = parent ? t("Started by {name}", { name: inboxRowTitle(parent, autoLabels) }) : null;
+              // what a screen reader hears for the row: who it is, how it is, what it says, then for how long
+              const spoken = [row.kind ? agentName(row.kind) : null, row.title, startedBy, queueTag, row.state, row.line === row.state ? null : row.line, age].filter((part) => part !== null).join(", ");
+              return (
+                <li key={row.key} ref={(node) => { if (node) itemNodes.current.set(row.key, node); else itemNodes.current.delete(row.key); }} className={`inbox-item${row.online ? "" : " is-offline"}${row.asks ? " is-asking" : ""}${open ? " is-current" : ""}`} data-machine={row.machine.id} data-pane={row.pane.pane_id} data-state={row.group} data-depth={Math.min(depth, 2) || undefined}>
+                  <button type="button" className="inbox-row" disabled={!row.online} aria-label={spoken} aria-current={open ? "true" : undefined}
+                    ref={(node) => { if (node) rowNodes.current.set(row.key, node); else rowNodes.current.delete(row.key); }}
+                    title={wide ? [row.title, row.line, at === null ? null : `${age} · ${at.toLocaleString(resolvedLanguage)}`].filter((part) => part !== null).join("\n") : undefined}
+                    onPointerDown={(event) => { if (event.button === 0 && row.online) pressPane?.(row.machine.id, row.pane.pane_id); }}
+                    onClick={() => { tally(() => usageCounters.paneUse("inbox_open", row.machine.id)); onOpen(row.machine.id, row.pane.pane_id); }}>
+                    <InboxAvatar mark={row.mark} />
+                    <span className="inbox-body">
+                      <span className="inbox-line">
+                        <span className="inbox-name">{row.title}</span>
+                        {queueTag !== null && <span className="inbox-queue-tag">{queueTag}</span>}
+                        {!wide && at !== null && <time className="inbox-time" dateTime={at.toISOString()} title={at.toLocaleString(resolvedLanguage)}>{age}</time>}
+                      </span>
+                      {wide ? words : <span className="inbox-sub">{words}{stateMark(row.status, row.failed, row.state)}</span>}
+                    </span>
+                    {wide && stateMark(row.status, row.failed, row.state)}
+                  </button>
+                  {closeOffered && (
+                    <button type="button" className="icon-button inbox-close"
+                      aria-label={t("Close {agent}", { agent: row.title })}
+                      title={t("Close {agent}", { agent: row.title })}
+                      onClick={(event) => {
+                        if (event.detail > 1) return;
+                        const after = rows.slice(rowIndex + 1).filter((candidate) => candidate.online).map((candidate) => candidate.key);
+                        const before = rows.slice(0, rowIndex).reverse().filter((candidate) => candidate.online).map((candidate) => candidate.key);
+                        const viaKeyboard = event.detail === 0 || (typeof event.currentTarget?.matches === "function" && event.currentTarget.matches(":focus-visible"));
+                        // Focus the Close button before opening ConfirmDialog so Safari hands focus back on Cancel/Escape.
+                        if (paneCloseNeedsConfirm(row.pane, row.machine.snapshot?.panes) && typeof event.currentTarget?.focus === "function") {
+                          event.currentTarget.focus({ preventScroll: true });
+                        }
+                        pendingFocus.current.set(row.key, { neighbors: [...after, ...before], viaKeyboard });
+                        tally(() => usageCounters.paneUse("close_pane_by_button", row.machine.id));
+                        requestClose({ machineId: row.machine.id, pane: row.pane, panes: row.machine.snapshot?.panes, label: row.title });
+                      }}>
+                      <X aria-hidden="true" />
+                    </button>
+                  )}
+                </li>
+              );
+              }),
+            ])}
+          </ul>
         )}
       </div>
       {!wide && <div className="inbox-foot">
@@ -366,23 +524,9 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
       {filterMenu !== null && <RowMenu anchor={filterMenu} title={t("Filter by state")} choice onClose={() => setFilterMenu(null)}
         items={INBOX_FILTERS.map((value) => ({
           id: value, label: filterWord(value), icon: ListFilter, checked: filter === value, run: () => onFilter(value),
-          ...(value === "all" ? {} : { glyph: <span className="inbox-filter-mark" aria-hidden="true"><StatusBadge compact status={value} label={filterWord(value)} /></span> }),
+          ...(value === "queued" ? { icon: ListOrdered } : value === "all" ? {} : { glyph: <span className="inbox-filter-mark" aria-hidden="true"><StatusBadge compact status={value} label={filterWord(value)} /></span> }),
         }))} />}
-    </section>
-  );
-}
-
-function InboxMachineGroup({ machine, rows, children }: { machine: Machine; rows: number; children: ReactNode }) {
-  const t = useT();
-  const compact = useSettings().settings.sidebarRows === "one";
-  const [folded, toggle] = useMachineFold(machine.id);
-  const online = machine.state === "connected";
-  return (
-    <section className={`machine-group inbox-machine${online ? "" : " is-offline"}${folded ? " is-folded" : ""}`} aria-label={t("PC {name}", { name: machine.name })}>
-      <MachineHeader machine={machine} folded={folded} onToggle={toggle} compact={compact}
-        agents={online ? { count: rows, words: rows === 1 ? t("1 agent") : t("{n} agents", { n: rows }) } : null}
-        dot={online ? null : { state: machineDotState(machine), title: t(STATE_WORD[machine.state]) }} />
-      {!folded && <ul className="inbox-rows">{children}</ul>}
+      <PaneCloseConfirm closing={closing} onClose={cancelClosing} onConfirm={confirmClosing} />
     </section>
   );
 }
