@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { AgentStatus, HerdrPane } from "../../shared/protocol.ts";
+import type { HerdrPane } from "../../shared/protocol.ts";
 import * as collector from "../collector.ts";
 import * as conversation from "../conversation.ts";
 import * as herdr from "../herdr/client.ts";
@@ -13,7 +13,7 @@ import { PendingInputs } from "../pending-input.ts";
 import type { AlertTiming } from "../push.ts";
 import { connectionData, type Client } from "./connections.ts";
 
-type Handlers = { onStatus: collector.StatusCollectorHandlers["onStatus"]; onBaseline: (panes: readonly unknown[], newer?: ReadonlySet<string>, askedAt?: number) => void; onReconciled: (panes: readonly HerdrPane[]) => void; onResync: NonNullable<collector.StatusCollectorHandlers["onResync"]>; onPaneEnded: (paneId: string) => void; onPaneClosed: (paneId: string) => void; onPaneMoved: (from: string, to: string, status?: AgentStatus) => void; onHolderLost: () => void; herdrLive?: { identity: () => string | null; onChange: (identity: string | null) => void } };
+type Handlers = { onStatus: collector.StatusCollectorHandlers["onStatus"]; onBaseline: (panes: readonly unknown[]) => void; onReconciled: (panes: readonly HerdrPane[]) => void; onResync: NonNullable<collector.StatusCollectorHandlers["onResync"]>; onPaneEnded: (paneId: string) => void; onPaneClosed: (paneId: string) => void; onPaneMoved: (from: string, to: string) => void; herdrLive?: { identity: () => string | null; onChange: (identity: string | null) => void } };
 export let handlers: Handlers;
 export let collectorSnapshot: () => Promise<{ panes: HerdrPane[] }>;
 export const originalCollector = collector.startStatusCollector;
@@ -68,8 +68,7 @@ export const opencode = (session: string | null) => ({ ...base, agent: "opencode
 export const claude = { ...base, agent: "claude", agent_session: { agent: "claude", source: "hook", kind: "id", value: CLAUDE } };
 
 let hubs = 0;
-type Lifecycle = Pick<Parameters<typeof createStatusHub>[0]["options"], "paneVacated" | "hookContextOf" | "observeHookAgent">;
-export function hub<Owner = unknown, Lease = unknown>(path = transcript, queued?: PendingInputs<Owner, Lease>, drain?: (paneId: string) => void, herdrIdentity?: () => string | null, alertTiming?: Partial<AlertTiming>, lifecycle?: Lifecycle) {
+export function hub<Owner = unknown, Lease = unknown>(path = transcript, queued?: PendingInputs<Owner, Lease>, drain?: (paneId: string) => void, herdrIdentity?: () => string | null, alertTiming?: Partial<AlertTiming>) {
   let panes: unknown[] = [];
   let gate: Promise<void> | null = null;
   let reading: (() => void) | undefined;
@@ -78,42 +77,42 @@ export function hub<Owner = unknown, Lease = unknown>(path = transcript, queued?
   const answer = () => ({ agents: [], layouts: [], panes: structuredClone(panes), protocol: 1, tabs: [], version: "test", workspaces: [] });
   stubs.push(
     spyOn(herdr, "sessionSnapshot").mockImplementation(async () => { const read = answer(); reading?.(); if (gate) await gate; return read as never; }),
-    spyOn(herdr, "paneGet").mockImplementation(() => { const read = Promise.resolve(structuredClone(panes[0]) as never); lookups.push(read); return read; }),
+    spyOn(herdr, "paneGet").mockImplementation((paneId: string) => { const match = panes.find((pane) => (pane as { pane_id?: string }).pane_id === paneId) ?? panes[0]; const read = Promise.resolve(structuredClone(match) as never); lookups.push(read); return read; }),
     spyOn(herdr, "paneProcessInfo").mockResolvedValue(undefined),
     spyOn(service, "readOpenCodeService").mockReturnValue(null),
     spyOn(conversation, "claudePaneSession").mockResolvedValue({ path, startedAt: null, pid: null } as never),
     spyOn(conversation, "claudePanePid").mockResolvedValue(null as never),
     spyOn(conversation, "stoppedAgentJob").mockResolvedValue(false),
   );
-  const frames: { type: string; agent_status?: string; background_tasks?: number; background_wait?: boolean }[] = [];
+  const frames: { type: string; pane_id?: string; agent_status?: string; background_tasks?: number; background_wait?: boolean }[] = [];
   const client: Client = { data: connectionData({ deviceId: undefined, readOnly: false }), readyState: WebSocket.OPEN, getBufferedAmount: () => 0, send: (encoded: string) => { frames.push(JSON.parse(encoded)); return 1; }, close: () => {} };
   /** the connections whose page is in use (visible and focused): none until a test adds the client */
   const present = new Set<Client>();
   let cardTick: () => Promise<void> = () => Promise.resolve();
   const pending = queued ?? new PendingInputs<Owner, Lease>(() => {});
   const held: { paneId: string; code: string }[] = [];
+  const queueStatuses: { paneId: string; status: string; agent: string | null }[] = [];
   fakeCollector();
   // put back at once: the hub takes its collector as it is built, and this module's afterEach runs only in the first file
   // that loads it
   const status = (() => { try { return createStatusHub({
-    options: { stateDir: join(root, `state${++hubs}`), opencodeDb: store, machines: false, ...(herdrIdentity ? { herdrIdentity } : {}), cardTimer: (tick) => { cardTick = tick; return () => {}; }, ...(alertTiming ? { alertTiming } : {}), ...lifecycle },
+    options: { stateDir: join(root, `state${++hubs}`), opencodeDb: store, machines: false, onQueuePaneStatus: (paneId, next, agent) => { queueStatuses.push({ paneId, status: next, agent }); }, ...(herdrIdentity ? { herdrIdentity } : {}), cardTimer: (tick) => { cardTick = tick; return () => {}; }, ...(alertTiming ? { alertTiming } : {}) },
     devices: { gated: false, has: () => true, onPaired: () => {} } as never, preferences: { get: () => ({ revision: 0, settings: {}, muted_panes: [] }), subscribe: () => () => {} } as never,
     clients: new Set([client]), present, pending, drainPending: drain ?? (() => {}), holdPendingPane: (paneId, fault) => { held.push({ paneId, code: fault.code }); },
     usage: { invalidate() {} } as never, usageLogin: { ended: () => false } as never,
   }); } finally { realCollector(); } })();
   const alerts: string[] = [];
+  const paneAlerts: { paneId: string; status: string }[] = [];
   const poll = status.opencodeAgents.poll.bind(status.opencodeAgents);
   stubs.push(spyOn(status.opencodeAgents, "poll").mockImplementation((only) => { const read = poll(only); polls.push(read); return read; }));
-  stubs.push(spyOn(status.push, "onStatus").mockImplementation(async (_paneId: string, alert: string) => { alerts.push(alert); }));
+  stubs.push(spyOn(status.push, "onStatus").mockImplementation(async (paneId: string, alert: string) => { alerts.push(alert); paneAlerts.push({ paneId, status: alert }); }));
   stubs.push({ mockRestore: () => { status.collector.stop(); status.omo.stop(); status.gjc.stop(); status.letta.stop(); status.claudeAgents.stop(); status.opencodeAgents.stop(); status.taskAgents.stop(); status.plans.stop(); clearInterval(status.waitTimer); } });
   const ended: string[] = [];
   stubs.push(spyOn(status.push, "onEnded").mockImplementation(async (paneId: string) => { ended.push(paneId); }));
   return {
-    alerts, pending, status, held, client, present,
-    sessionChanges: () => frames.filter((seen) => seen.type === "session-changed").length,
+    alerts, paneAlerts, queueStatuses, pending, status, held, client, present,
     tickCards: () => cardTick(),
     ended: () => ({ push: [...ended], frames: frames.filter((seen) => seen.type === "pane-exited").length }),
-    terminalsLost: () => frames.filter((seen) => seen.type === "terminals-lost").length,
     herdrSays: (...shown: unknown[]) => { panes = shown; },
     snapshot: async () => { const snapshot = await status.clientSnapshot(); await status.claudeAgents.refresh(panes as HerdrPane[]); return snapshot; },
     heldSnapshot: async () => {
@@ -131,6 +130,15 @@ export function hub<Owner = unknown, Lease = unknown>(path = transcript, queued?
       const frame = frames.filter((seen) => seen.type === "pane-status").at(-1);
       return { status: frame?.agent_status, tasks: frame?.background_tasks ?? 0, bg: frame?.background_wait === true };
     },
+<<<<<<< HEAD
+=======
+    /** a given pane's last status frame, or null when none was sent */
+    lastFor: (paneId: string) => {
+      const frame = frames.filter((seen) => seen.type === "pane-status" && seen.pane_id === paneId).at(-1);
+      return frame ? { status: frame.agent_status, tasks: frame.background_tasks ?? 0, bg: frame.background_wait === true } : null;
+    },
+    /** the Claude tracker's poll, as its timer runs it */
+>>>>>>> 0f0024959 (feat(status): hold resting heads BG while hc children work)
     poll: () => status.claudeAgents.poll(),
     settle: async () => { await Promise.all(lookups); await Promise.all(polls); },
   };
