@@ -7,6 +7,7 @@ import { AgentQueueBridge, DEFAULT_LAUNCH_TIMEOUT_MS, handleAgentQueueRequest } 
 import { handleRequest, type ServerContext } from "./dispatch.ts";
 import * as herdr from "./herdr/client.ts";
 import { createServer } from "./index.ts";
+import { launchedAgents } from "./launched-agents.ts";
 
 const snapshot: QueueSnapshot = {
   version: 1,
@@ -345,5 +346,68 @@ describe("agent queue bridge", () => {
     await bridge.launchFromService({ request_id: "r-late", task_id: "t-late", folder: "/tmp", agent: "codex" });
     expect(posted).toEqual([{ request_id: "r-late", ok: true, pane_id: "p-late" }]);
     bridge.stop();
+  });
+
+  it("forgets launchedAgents startup suppression once a running queue task clears needsInput", async () => {
+    let eventsSse: ReturnType<typeof openSse> | undefined;
+    launchedAgents.clear();
+    launchedAgents.launched("p-q1", "codex");
+    expect(launchedAgents.settle("p-q1", "working")).toBe("idle");
+
+    const blockedSnap: QueueSnapshot = { ...snapshot, tasks: [makeTask({ id: "t1", status: "running", terminal: "p-q1", needsInput: true })] };
+    const runningSnap: QueueSnapshot = { ...snapshot, tasks: [makeTask({ id: "t1", status: "running", terminal: "p-q1", needsInput: false })] };
+
+    const bridge = new AgentQueueBridge({
+      token: "service-token",
+      getPreferences: () => ({ revision: 0, settings: {} }),
+      fetch: async (input, init) => {
+        if (new URL(input.toString()).pathname === "/api/queue/events") {
+          eventsSse = openSse(`event: queue\ndata: ${JSON.stringify(blockedSnap)}\n\n`, init?.signal ?? undefined);
+          return new Response(eventsSse.body, { headers: { "content-type": "text/event-stream" } });
+        }
+        return new Response(null, { status: 204 });
+      },
+    });
+    try {
+      bridge.start();
+      await waitUntil(() => bridge.cachedSnapshot()?.tasks[0]?.needsInput === true);
+      expect(launchedAgents.settle("p-q1", "working")).toBe("idle");
+
+      eventsSse?.send(`event: queue\ndata: ${JSON.stringify(runningSnap)}\n\n`);
+      await waitUntil(() => bridge.cachedSnapshot()?.tasks[0]?.needsInput === false);
+      expect(launchedAgents.settle("p-q1", "working")).toBe("working");
+    } finally {
+      bridge.stop();
+      launchedAgents.clear();
+    }
+  });
+
+  it("maps upstream 401 and 403 from agent-queue to 502 queue_auth_failed and marks service down", async () => {
+    for (const status of [401, 403] as const) {
+      let eventsSse: ReturnType<typeof openSse> | undefined;
+      const bridge = new AgentQueueBridge({
+        token: "wrong-token",
+        reconnectMs: 100,
+        getPreferences: () => ({ revision: 0, settings: {} }),
+        fetch: async (input, init) => {
+          const path = new URL(input.toString()).pathname;
+          if (path === "/api/queue/events") {
+            eventsSse = openSse(`event: queue\ndata: ${JSON.stringify(snapshot)}\n\n`, init?.signal ?? undefined);
+            return new Response(eventsSse.body, { headers: { "content-type": "text/event-stream" } });
+          }
+          return new Response(JSON.stringify({ error: { code: "unauthorized", message: "bad token" } }), { status });
+        },
+      });
+      bridge.start();
+      await waitUntil(() => bridge.available() && bridge.cachedSnapshot() !== null);
+
+      const response = await bridge.handleRequest(new Request("http://ovis.test/api/queue"), "/api/queue");
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({ error: { code: "queue_auth_failed" } });
+      expect(bridge.available()).toBe(false);
+      expect(bridge.cachedSnapshot()).toBeNull();
+      eventsSse?.close();
+      bridge.stop();
+    }
   });
 });

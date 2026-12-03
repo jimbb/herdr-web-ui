@@ -7,6 +7,7 @@ import { MAX_LABEL_CHARS } from "../shared/labels.ts";
 import type { SharedPreferences } from "../shared/preferences.ts";
 import type { AgentStatus } from "../shared/protocol.ts";
 import { agentLaunch } from "./agent-launch.ts";
+import { launchedAgents } from "./launched-agents.ts";
 import { jsonResponse, setRequestRoute } from "./http.ts";
 import { sessionSnapshot, tabCreate, workspaceCreate } from "./herdr/client.ts";
 import { coreConnection, coreTerminalEnv } from "./herdr-core/runtime.ts";
@@ -27,6 +28,7 @@ export interface AgentQueueBridgeOptions {
   fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   openTab?: (folder: string, title?: string | null) => Promise<string>;
   launchAgent?: typeof agentLaunch;
+  forgetLaunchedAgent?: (paneId: string) => void;
   reconnectMs?: number;
   launchTimeoutMs?: number;
 }
@@ -157,6 +159,7 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
   private readonly getPreferences: () => SharedPreferences;
   private readonly openTab: (folder: string, title?: string | null) => Promise<string>;
   private readonly launchAgentFn: typeof agentLaunch;
+  private readonly forgetLaunchedAgent: (paneId: string) => void;
   private readonly reconnectMs: number;
   private readonly launchTimeoutMs: number;
   private readonly listeners = new Set<(queue: QueueSnapshot) => void>();
@@ -181,6 +184,7 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
     this.getPreferences = options.getPreferences;
     this.openTab = options.openTab ?? openQueueTab;
     this.launchAgentFn = options.launchAgent ?? agentLaunch;
+    this.forgetLaunchedAgent = options.forgetLaunchedAgent ?? ((paneId) => launchedAgents.forget(paneId));
     this.reconnectMs = options.reconnectMs ?? DEFAULT_RECONNECT_MS;
     this.launchTimeoutMs = options.launchTimeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS;
   }
@@ -320,6 +324,17 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
         signal: request.signal,
         ...(body === undefined ? {} : { body }),
       });
+      if (response.status === 401 || response.status === 403) {
+        this.eventsConnected = false;
+        this.queue = null;
+        this.activeQueuePanes.clear();
+        this.lastSentStatus.clear();
+        return jsonResponse(
+          { error: { code: "queue_auth_failed", message: "Agent queue service rejected bridge authentication" } },
+          502,
+          { "cache-control": "no-store" },
+        );
+      }
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers: responseHeaders(response) });
     } catch {
       if (!request.signal.aborted) {
@@ -388,6 +403,7 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
     for (const task of snapshot.tasks) {
       if (task.status === "running" && typeof task.terminal === "string" && task.terminal.length > 0) {
         nextActive.add(task.terminal);
+        if (!task.needsInput) this.forgetLaunchedAgent(task.terminal);
       }
     }
     for (const [from, to] of this.pendingMoves) {
