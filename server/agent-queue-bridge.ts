@@ -5,6 +5,7 @@ import { launchSpecFromPreferences } from "../shared/agent-launch.ts";
 import { normalizeQueueFolder, queueFolderName, type QueueSnapshot } from "../shared/agent-queue.ts";
 import { MAX_LABEL_CHARS } from "../shared/labels.ts";
 import type { SharedPreferences } from "../shared/preferences.ts";
+import type { AgentStatus } from "../shared/protocol.ts";
 import { agentLaunch } from "./agent-launch.ts";
 import { jsonResponse, setRequestRoute } from "./http.ts";
 import { sessionSnapshot, tabCreate, workspaceCreate } from "./herdr/client.ts";
@@ -37,6 +38,17 @@ export interface AgentQueueBridgeLike {
   readonly start: () => void;
   readonly stop: () => void;
   readonly handleRequest: (request: Request, pathname: string) => Promise<Response>;
+  readonly onPaneStatus?: (paneId: string, status: AgentStatus, failed: boolean, held: boolean) => void;
+  readonly onPaneMoved?: (from: string, to: string) => void;
+  readonly onPanePromptAnswered?: (paneId: string) => void;
+}
+
+type LauncherPaneStatus = Exclude<AgentStatus, "unknown">;
+
+interface PaneSyncState {
+  status: LauncherPaneStatus;
+  failed: boolean;
+  held: boolean;
 }
 
 interface LaunchRequest {
@@ -124,6 +136,10 @@ async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<SseE
   }
 }
 
+function parseJson(raw: string): unknown {
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
 function responseHeaders(response: Response): Headers {
   const headers = new Headers();
   for (const [name, value] of response.headers) if (name !== "set-cookie") headers.set(name, value);
@@ -142,8 +158,14 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
   private readonly reconnectMs: number;
   private readonly listeners = new Set<(queue: QueueSnapshot) => void>();
   private readonly controllers = new Set<AbortController>();
+  private readonly paneStates = new Map<string, PaneSyncState>();
+  private readonly lastSentStatus = new Map<string, string>();
+  private readonly activeQueuePanes = new Set<string>();
+  private readonly pendingMoves = new Map<string, string>();
+  private syncChain: Promise<void> = Promise.resolve();
   private queue: QueueSnapshot | null = null;
   private serviceUp = false;
+  private launcherConnected = false;
   private started = false;
   private stopped = false;
 
@@ -198,13 +220,23 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
     if (this.started || this.stopped) return;
     this.started = true;
     void this.consume("/api/queue/events", (event) => {
-      const snapshot = queueSnapshot(JSON.parse(event.data));
+      const snapshot = queueSnapshot(parseJson(event.data));
       if (event.event === "queue" && snapshot) this.updateSnapshot(snapshot);
     });
     void this.consume("/api/queue/launcher", (event) => {
       if (event.event !== "launch") return;
-      const launch = launchRequest(JSON.parse(event.data));
+      const launch = launchRequest(parseJson(event.data));
       if (launch) void this.launchFromService(launch);
+    }, {
+      onConnect: () => {
+        this.launcherConnected = true;
+        this.lastSentStatus.clear();
+        this.syncQueuePanes();
+      },
+      onDisconnect: () => {
+        this.launcherConnected = false;
+        this.lastSentStatus.clear();
+      },
     });
   }
 
@@ -213,6 +245,52 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
     for (const controller of this.controllers) controller.abort();
     this.controllers.clear();
     this.serviceUp = false;
+    this.launcherConnected = false;
+    this.lastSentStatus.clear();
+  }
+
+  onPaneStatus(paneId: string, status: AgentStatus, failed: boolean, held: boolean): void {
+    if (status === "unknown") {
+      this.paneStates.delete(paneId);
+      return;
+    }
+    if (!this.paneStates.has(paneId) && this.paneStates.size >= 1000) {
+      const oldest = this.paneStates.keys().next().value;
+      if (oldest !== undefined) this.paneStates.delete(oldest);
+    }
+    const next: PaneSyncState = { status, failed, held };
+    this.paneStates.set(paneId, next);
+    if (this.launcherConnected && this.activeQueuePanes.has(paneId)) {
+      this.sendPaneStatusIfChanged(paneId, next);
+    }
+  }
+
+  onPaneMoved(from: string, to: string): void {
+    const prior = this.paneStates.get(from);
+    if (prior) {
+      this.paneStates.delete(from);
+      this.paneStates.set(to, prior);
+    }
+    this.lastSentStatus.delete(from);
+    if (!this.activeQueuePanes.has(from)) return;
+    this.activeQueuePanes.delete(from);
+    this.activeQueuePanes.add(to);
+    let updated = false;
+    for (const [orig, current] of this.pendingMoves) {
+      if (current === from) {
+        this.pendingMoves.set(orig, to);
+        updated = true;
+      }
+    }
+    if (!updated) this.pendingMoves.set(from, to);
+    if (this.launcherConnected) {
+      this.enqueueLauncherPost("/api/queue/launcher/moved", { from, to });
+    }
+  }
+
+  onPanePromptAnswered(paneId: string): void {
+    if (!this.launcherConnected || !this.activeQueuePanes.has(paneId)) return;
+    this.enqueueLauncherPost("/api/queue/launcher/answered", { pane_id: paneId });
   }
 
   async handleRequest(request: Request, pathname: string): Promise<Response> {
@@ -253,7 +331,11 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
 
   private serviceToken(): string { return this.tokenOverride ?? tokenAt(this.tokenFile); }
 
-  private async consume(path: string, onEvent: (event: SseEvent) => void): Promise<void> {
+  private async consume(
+    path: string,
+    onEvent: (event: SseEvent) => void,
+    hooks?: { onConnect?: () => void; onDisconnect?: () => void },
+  ): Promise<void> {
     let delay = this.reconnectMs;
     while (!this.stopped) {
       const controller = new AbortController();
@@ -262,11 +344,14 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
         const response = await this.fetchService(path, { method: "GET", headers: { accept: "text/event-stream" }, signal: controller.signal });
         if (!response.ok || response.body === null) throw new Error(`agent queue stream returned ${response.status}`);
         this.serviceUp = true;
+        hooks?.onConnect?.();
         delay = this.reconnectMs;
         for await (const event of sseEvents(response.body)) if (!this.stopped) onEvent(event);
         this.serviceUp = false;
+        hooks?.onDisconnect?.();
       } catch {
         this.serviceUp = false;
+        hooks?.onDisconnect?.();
       } finally {
         this.controllers.delete(controller);
       }
@@ -285,7 +370,59 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
 
   private updateSnapshot(snapshot: QueueSnapshot): void {
     this.queue = snapshot;
+    const nextActive = new Set<string>();
+    for (const task of snapshot.tasks) {
+      if (task.status === "running" && typeof task.terminal === "string" && task.terminal.length > 0) {
+        nextActive.add(task.terminal);
+      }
+    }
+    for (const [from, to] of this.pendingMoves) {
+      if (!nextActive.has(from) || nextActive.has(to)) {
+        this.pendingMoves.delete(from);
+      } else {
+        nextActive.delete(from);
+        nextActive.add(to);
+      }
+    }
+    this.activeQueuePanes.clear();
+    for (const paneId of nextActive) this.activeQueuePanes.add(paneId);
+    this.syncQueuePanes();
     for (const listener of this.listeners) listener(snapshot);
+  }
+
+  private syncQueuePanes(): void {
+    for (const paneId of this.lastSentStatus.keys()) {
+      if (!this.activeQueuePanes.has(paneId)) this.lastSentStatus.delete(paneId);
+    }
+    if (!this.launcherConnected) return;
+    for (const paneId of this.activeQueuePanes) {
+      const state = this.paneStates.get(paneId);
+      if (state) this.sendPaneStatusIfChanged(paneId, state);
+    }
+  }
+
+  private sendPaneStatusIfChanged(paneId: string, state: PaneSyncState): void {
+    const key = `${state.status}:${state.failed}:${state.held}`;
+    if (this.lastSentStatus.get(paneId) === key) return;
+    this.lastSentStatus.set(paneId, key);
+    this.enqueueLauncherPost("/api/queue/launcher/status", {
+      pane_id: paneId,
+      status: state.status,
+      failed: state.failed,
+      held: state.held,
+    });
+  }
+
+  private enqueueLauncherPost(path: string, body: Record<string, unknown>): void {
+    this.syncChain = this.syncChain.then(async () => {
+      if (this.stopped) return;
+      await this.fetchService(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(5_000),
+      });
+    }).catch(() => undefined);
   }
 
   async launchFromService(request: LaunchRequest): Promise<void> {

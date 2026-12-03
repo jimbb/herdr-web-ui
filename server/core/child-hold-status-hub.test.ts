@@ -32,12 +32,14 @@ describe("a head pane held while its hc child terminals work", () => {
     expect((await h.snapshot()).panes.map((p) => [p.pane_id, Boolean(p.background_wait)])).toEqual([["head", false], ["child", false]]);
     expect(h.lastFor("head")).toBeNull();
 
-    // Child begins working: head emits pane-status with bg: true and tells push right away.
+    // Child begins working: head emits pane-status with bg: true and tells push/queue right away.
     const alertFrom = h.paneAlerts.length;
+    const queueFrom = h.queueStatuses.length;
     h.herdrSays(head, { ...child, agent_status: "working" });
     handlers.onStatus("child", "working", "agy");
     expect(h.lastFor("head")).toEqual({ status: "done", tasks: 0, bg: true });
     expect(h.paneAlerts.slice(alertFrom)).toContainEqual({ paneId: "head", status: "working" });
+    expect(h.queueStatuses.slice(queueFrom)).toContainEqual({ paneId: "head", status: "working", failed: false, held: true });
     expect((await h.snapshot()).panes.find((p) => p.pane_id === "head")?.background_wait).toBe(true);
 
     // Child becomes blocked: still holds head.
@@ -97,6 +99,7 @@ describe("a head pane held while its hc child terminals work", () => {
     jest.advanceTimersByTime(2000);
     expect(h.lastFor("head")).toEqual({ status: "done", tasks: 0, bg: false });
     expect(h.paneAlerts.filter((a) => a.paneId === "head").at(-1)).toEqual({ paneId: "head", status: "done" });
+    expect(h.queueStatuses.filter((q) => q.paneId === "head").at(-1)).toEqual({ paneId: "head", status: "done", failed: false, held: false });
     expect((await h.snapshot()).panes.find((p) => p.pane_id === "head")?.background_wait).toBeUndefined();
   });
 
@@ -178,11 +181,12 @@ describe("a head pane held while its hc child terminals work", () => {
     handlers.onBaseline([head, child]);
     await h.snapshot();
 
-    // Resync finds the child working: head becomes held immediately.
+    // Resync finds the child working: head becomes held immediately and queue hears working + held.
     const workingChild = { ...child, agent_status: "working" as const };
     h.herdrSays(head, workingChild);
     handlers.onResync([head, workingChild], new Set(), Date.now());
     expect(h.lastFor("head")).toEqual({ status: "done", tasks: 0, bg: true });
+    expect(h.queueStatuses.filter((q) => q.paneId === "head").at(-1)).toEqual({ paneId: "head", status: "working", failed: false, held: true });
 
     // Child moves across workspaces under a new pane ID: head remains held.
     handlers.onPaneMoved?.("child", "child-moved");

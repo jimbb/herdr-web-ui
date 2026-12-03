@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { QueueSnapshot } from "../shared/agent-queue.ts";
+import type { QueueSnapshot, QueueTask } from "../shared/agent-queue.ts";
 import { AgentQueueBridge, handleAgentQueueRequest } from "./agent-queue-bridge.ts";
 
 const snapshot: QueueSnapshot = {
@@ -10,8 +10,51 @@ const snapshot: QueueSnapshot = {
   lastLaunchAt: null,
 };
 
+function makeTask(overrides: Partial<QueueTask> = {}): QueueTask {
+  return {
+    id: "t1",
+    folder: "/tmp/project",
+    title: "Task",
+    prompt: "do work",
+    agent: "codex",
+    hold: false,
+    status: "running",
+    terminal: "p-queue",
+    createdAt: "2026-12-04T00:00:00.000Z",
+    startedAt: "2026-12-04T00:00:01.000Z",
+    finishedAt: null,
+    error: null,
+    ...overrides,
+  };
+}
+
 function stream(text: string): ReadableStream<Uint8Array> {
   return new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(text)); controller.close(); } });
+}
+
+function openSse(initial?: string, signal?: AbortSignal) {
+  let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      ctrl = controller;
+      if (initial) controller.enqueue(encoder.encode(initial));
+      signal?.addEventListener("abort", () => { try { controller.close(); } catch {} }, { once: true });
+    },
+  });
+  return {
+    body,
+    send: (chunk: string) => { try { ctrl.enqueue(encoder.encode(chunk)); } catch {} },
+    close: () => { try { ctrl.close(); } catch {} },
+  };
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 1_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for condition");
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
 }
 
 describe("agent queue bridge", () => {
@@ -117,5 +160,79 @@ describe("agent queue bridge", () => {
       expect(withoutBridge?.status).toBe(404);
     }
     expect(forwarded).toBe(0);
+  });
+
+  it("syncs launcher status, moved, and answered only for queue panes and resyncs on reconnect", async () => {
+    const posts: Array<{ path: string; body: unknown }> = [];
+    let eventsSse: ReturnType<typeof openSse> | undefined;
+    let launcherSse: ReturnType<typeof openSse> | undefined;
+    let launcherConnects = 0;
+    const runningSnap: QueueSnapshot = { ...snapshot, tasks: [makeTask({ id: "t1", status: "running", terminal: "p-queue" })] };
+
+    const bridge = new AgentQueueBridge({
+      token: "service-token",
+      reconnectMs: 5,
+      getPreferences: () => ({ revision: 0, settings: {} }),
+      fetch: async (input, init) => {
+        const path = new URL(input.toString()).pathname;
+        if (path === "/api/queue/events") {
+          eventsSse = openSse(`event: queue\ndata: ${JSON.stringify(runningSnap)}\n\n`, init?.signal ?? undefined);
+          return new Response(eventsSse.body, { headers: { "content-type": "text/event-stream" } });
+        }
+        if (path === "/api/queue/launcher") {
+          launcherConnects += 1;
+          launcherSse = openSse(": connected\n\n", init?.signal ?? undefined);
+          return new Response(launcherSse.body, { headers: { "content-type": "text/event-stream" } });
+        }
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        posts.push({ path, body });
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+      },
+    });
+
+    // Status recorded before connect is synced once connected.
+    bridge.onPaneStatus("p-queue", "working", false, false);
+    bridge.onPaneStatus("p-other", "working", false, false);
+    bridge.start();
+    await waitUntil(() => posts.length === 1);
+    expect(posts).toEqual([{ path: "/api/queue/launcher/status", body: { pane_id: "p-queue", status: "working", failed: false, held: false } }]);
+
+    // Ignored: non-queue pane, unknown status, duplicate status.
+    bridge.onPaneStatus("p-other", "idle", true, false);
+    bridge.onPaneStatus("p-queue", "unknown", false, false);
+    bridge.onPaneStatus("p-queue", "working", false, false);
+    bridge.onPanePromptAnswered("p-other");
+    bridge.onPaneMoved("p-other", "p-other-2");
+
+    // Held resting status, failure, and answered.
+    bridge.onPaneStatus("p-queue", "working", false, true);
+    bridge.onPaneStatus("p-queue", "idle", true, false);
+    bridge.onPanePromptAnswered("p-queue");
+    await waitUntil(() => posts.length === 4);
+    expect(posts.slice(1)).toEqual([
+      { path: "/api/queue/launcher/status", body: { pane_id: "p-queue", status: "working", failed: false, held: true } },
+      { path: "/api/queue/launcher/status", body: { pane_id: "p-queue", status: "idle", failed: true, held: false } },
+      { path: "/api/queue/launcher/answered", body: { pane_id: "p-queue" } },
+    ]);
+
+    // Move updates active pane id even before next snapshot arrives.
+    bridge.onPaneMoved("p-queue", "p-moved");
+    bridge.onPaneStatus("p-moved", "done", false, false);
+    await waitUntil(() => posts.length === 6);
+    expect(posts.slice(4)).toEqual([
+      { path: "/api/queue/launcher/moved", body: { from: "p-queue", to: "p-moved" } },
+      { path: "/api/queue/launcher/status", body: { pane_id: "p-moved", status: "done", failed: false, held: false } },
+    ]);
+
+    // Reconnecting /api/queue/launcher sends status once again for every queue pane.
+    eventsSse?.send(`event: queue\ndata: ${JSON.stringify({ ...snapshot, tasks: [makeTask({ id: "t1", status: "running", terminal: "p-moved" })] })}\n\n`);
+    const beforeCount = posts.length;
+    launcherSse?.close();
+    await waitUntil(() => launcherConnects >= 2 && posts.length > beforeCount);
+    expect(posts.slice(beforeCount)).toEqual([
+      { path: "/api/queue/launcher/status", body: { pane_id: "p-moved", status: "done", failed: false, held: false } },
+    ]);
+
+    bridge.stop();
   });
 });

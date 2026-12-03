@@ -24,6 +24,10 @@ export class AgentErrorRest {
     if (status === "working") this.armed.add(paneId);
   }
 
+  isFailed(paneId: string): boolean {
+    return this.failed.has(paneId);
+  }
+
   clear(paneId: string): void {
     this.armed.delete(paneId);
     this.failed.delete(paneId);

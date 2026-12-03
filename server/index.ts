@@ -19,7 +19,7 @@ import { accessSync, chmodSync, constants, mkdirSync, readFileSync, rmSync, stat
 import { recordDesktopListener } from "./desktop-listener.ts";
 import { appBuild } from "./app-revision.ts";
 import { dirname, join } from "node:path";
-import type { PendingMessage, SessionSnapshot } from "../shared/protocol.ts";
+import type { AgentStatus, PendingMessage, SessionSnapshot } from "../shared/protocol.ts";
 import { DEFAULT_PORT } from "../shared/protocol.ts";
 import { isLoopbackBind, lanExposed } from "./access.ts";
 import { DeviceStore, folderTombstones, markBeforeMove, mergeAccountTombstones, readDeviceRegistry, type StoredDevice } from "./devices.ts";
@@ -663,6 +663,10 @@ export function createServer(
     chatLeft: () => approvals.releaseUnwatched(),
     observeHookAgent: (paneId, kind) => approvals.observeContextAgent(paneId, kind),
     paneVacated: (paneId) => { approvals.forget(paneId); codexServers.forget(paneId); agentTools?.runs.forgetTerminal(paneId); },
+    ...(agentQueue ? {
+      onQueuePaneStatus: (paneId: string, status: AgentStatus, failed: boolean, held: boolean) => agentQueue.onPaneStatus?.(paneId, status, failed, held),
+      onQueuePaneMoved: (from: string, to: string) => agentQueue.onPaneMoved?.(from, to),
+    } : {}),
   }, devices, preferences, usage, usageLogin, browserSnapshot, TYPED_SETTLE_MS, KEY_SETTLE_MS, SUBMIT_DEADLINE_MS, SUBMIT_DELAY_MS, DRAFT_CLEAR_WAIT_MS, DRAFT_CLEAR_POLL_MS });
   const { machines, collector, queueFirstMessage, push } = core;
   const seen = new SeenStore(stateDir, (pc, epoch) => machines?.finishEnded(pc, epoch) ?? false);
