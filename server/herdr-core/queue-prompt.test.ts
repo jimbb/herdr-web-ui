@@ -38,6 +38,8 @@ function pane() {
     gone: false,
     sends: [] as Array<{ text: string; if?: string }>,
     refuse: null as Error | null,
+    /** each look hc is asked for: one per try */
+    tries: 0,
   };
   const terminal = (): HcTerminal => ({
     address: "Q", cols: 120, rows: 40, cwd: "/home/user/project", state: "live", turn: 0, labels: {}, pid: SHELL,
@@ -46,7 +48,7 @@ function pane() {
   } as unknown as HcTerminal);
   const prompts = new QueuePrompts({
     retryMs: 10,
-    get: async () => state.gone ? null : terminal(),
+    get: async () => { state.tries += 1; return state.gone ? null : terminal(); },
     exited: (t, kind) => isQueuePaneAgentExited(t, kind, {
       platform: "linux",
       stoppedAgentJob: async () => false,
@@ -73,6 +75,11 @@ const until = async (check: () => boolean, what: string): Promise<void> => {
     await Bun.sleep(5);
   }
 };
+/** waits for `count` more tries of the prompt: what it does meanwhile is what a test reads after */
+const tries = async (state: { tries: number }, count = 3): Promise<void> => {
+  const from = state.tries;
+  await until(() => state.tries >= from + count, `${count} more tries`);
+};
 const recorder = () => {
   const told: string[] = [];
   const hooks: QueueFirstMessageHooks = {
@@ -93,7 +100,7 @@ describe("a queue task's first prompt", () => {
       await prompts.deliver("Q", PROMPT, "claude", hooks);
       await until(() => told.includes("blocked"), "the trust to hold the prompt");
       // tried again and again while the trust stays up: nothing typed, never failed, told once
-      await Bun.sleep(80);
+      await tries(state);
       expect(state.sends).toEqual([]);
       expect(told).toEqual(["blocked"]);
 
@@ -105,10 +112,10 @@ describe("a queue task's first prompt", () => {
       expect(told.slice(-3)).toEqual(["unblocked", "commit", "sent"]);
       expect(prompts.waits("Q")).toBe(false);
 
-      // later rests never type it again
+      // later rests never type it again: nothing waits any more
       state.status = "idle";
       prompts.poke("Q");
-      await Bun.sleep(40);
+      expect(prompts.waits("Q")).toBe(false);
       expect(state.sends).toHaveLength(1);
     } finally { prompts.stop(); }
   });
@@ -137,7 +144,7 @@ describe("a queue task's first prompt", () => {
     state.status = "working";
     try {
       await prompts.deliver("Q", PROMPT, "claude", hooks);
-      await Bun.sleep(60);
+      await tries(state);
       expect(state.sends).toEqual([]);
       state.status = "idle";
       state.screen = ["────────────────────────────", "❯ half a thought", "────────────────────────────"].join("\n");
@@ -156,7 +163,7 @@ describe("a queue task's first prompt", () => {
     try {
       await prompts.deliver("Q", PROMPT, "claude", hooks);
       await until(() => told.includes("blocked"), "the trust to hold the prompt");
-      await Bun.sleep(60);
+      await tries(state);
       expect(told.filter((entry) => entry.startsWith("failed"))).toEqual([]);
       // the person picks "No, exit": Claude ends and the login shell is back
       state.exited = true;
@@ -183,7 +190,7 @@ describe("a queue task's first prompt", () => {
       cancelled.prompts.cancel("Q");
       cancelled.state.screen = EMPTY_BOX;
       cancelled.prompts.poke("Q");
-      await Bun.sleep(40);
+      expect(cancelled.prompts.waits("Q")).toBe(false);
       expect(cancelled.state.sends).toEqual([]);
 
       unconfirmed.state.screen = EMPTY_BOX;
@@ -194,7 +201,7 @@ describe("a queue task's first prompt", () => {
       expect(third.told.at(-1)).toStartWith("failed submit_changed");
       unconfirmed.state.refuse = null;
       unconfirmed.prompts.poke("Q");
-      await Bun.sleep(40);
+      expect(unconfirmed.prompts.waits("Q")).toBe(false);
       expect(unconfirmed.state.sends).toEqual([]);
     } finally { gone.prompts.stop(); cancelled.prompts.stop(); unconfirmed.prompts.stop(); }
   });
@@ -257,7 +264,7 @@ describe("a queued Claude task", () => {
       // an answer elsewhere on the pane that leaves the trust up: it needs you again at the next try
       service.onPanePromptAnswered("Q");
       await until(() => current().needsInput === true, "the task to need you again");
-      await Bun.sleep(80);
+      await tries(state);
       expect(current().status).toBe("running");
 
       state.exited = true;
