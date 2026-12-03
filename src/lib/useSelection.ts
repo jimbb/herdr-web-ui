@@ -65,7 +65,10 @@ export function useSelectionState({ initialLink }: { initialLink: AppLink | null
   const selectionSince = useRef(0);
   const [rosterTick, setRosterTick] = useState(0);
   const [linkTick, setLinkTick] = useState(0);
-  return { selectedPaneId, setSelectedPaneId, notificationViewTarget, setNotificationViewTarget, terminalPeek, setTerminalPeek, endPeek, pendingLink, linkLanded, setLinkLanded, rosterSeq, linkSince, selectionSince, rosterTick, setRosterTick, linkTick, setLinkTick };
+  // read by a move of the pane an inbox thread shows (App.tsx followPaneMove): the thread keeps its view under the new id
+  const notificationViewTargetRef = useRef(notificationViewTarget);
+  notificationViewTargetRef.current = notificationViewTarget;
+  return { selectedPaneId, setSelectedPaneId, notificationViewTarget, notificationViewTargetRef, setNotificationViewTarget, terminalPeek, setTerminalPeek, endPeek, pendingLink, linkLanded, setLinkLanded, rosterSeq, linkSince, selectionSince, rosterTick, setRosterTick, linkTick, setLinkTick };
 }
 
 export function useLinkLanding({ initialLink, otherRecheck, setOtherRosterTick, pendingLink, rosterSeq, setRosterTick, linkLanded, t }: {

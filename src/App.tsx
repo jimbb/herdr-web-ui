@@ -1,5 +1,5 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bell, ChevronDown, ChevronLeft, Eye, Plus, CircleHelp, Ellipsis, FolderOpen, Globe, Inbox, Link, ListOrdered, Menu, MessageCircle, MessageSquare, PanelLeft, PanelsTopLeft, Search, Settings as SettingsGlyph, SquareTerminal, Target, TextSearch, X } from "lucide-react";
+import { Bell, ChevronDown, ChevronLeft, Eye, Folder, FolderInput, Plus, CircleHelp, Ellipsis, FolderOpen, Globe, Inbox, Link, ListOrdered, Menu, MessageCircle, MessageSquare, PanelLeft, PanelsTopLeft, Search, Settings as SettingsGlyph, SquareTerminal, Target, TextSearch, X } from "lucide-react";
 
 import type { HerdrPane, PaneDirection } from "../shared/protocol.ts";
 import { authenticate, createTab, declinePendingKey, movePaneBeside, moveTabToWorkspace, paneSessionKey, shareSeen, swapPaneWith } from "./lib/api.ts";
@@ -154,7 +154,7 @@ import logoDark from "./assets/brand/logo-dark.png";
 import logoLight from "./assets/brand/logo-light.png";
 import { nextWaitingTarget, sessionCountsAcross, tabPosition, useDrawerDialog, useWaitingRosters, waitingElsewhere, waitingTargets } from "./lib/headerSessions.ts";
 import { selectionStill } from "./lib/selectionMark.ts";
-import { carryMovedPane, movedView } from "./lib/paneMove.ts";
+import { carryMovedPane, keptMoveView, movedView } from "./lib/paneMove.ts";
 import { useScreenWakeLock } from "./lib/wakeLock.ts";
 import { useSidebarLayout } from "./lib/useSidebarLayout.ts";
 import { useSidebarPeek } from "./lib/sidebarPeek.ts";
@@ -182,10 +182,13 @@ import { useInbox, useInboxShell, wayInOpensThread } from "./lib/useInbox.ts";
 import { inboxOrder } from "./lib/agentInbox.ts";
 import { layoutCells } from "./lib/layoutMap.ts";
 import { pageStartsInInbox, useInboxMode } from "./lib/inboxMode.ts";
+import { buildModeMoreItems, buildModeThreadItems, useInboxThreadClose } from "./lib/inboxThreadClose.ts";
+import { useInboxThreadMoveMenu } from "./lib/inboxThreadMove.ts";
 import { InboxList } from "./components/InboxList.tsx";
-import { InboxConnecting, InboxUnchosen, ThreadTitle, ThreadTop } from "./components/InboxMode.tsx";
+import { InboxConnecting, InboxUnchosen, threadDisplayName, ThreadTitle, ThreadTop } from "./components/InboxMode.tsx";
 import { InboxRail } from "./components/InboxRail.tsx";
 import { OvisMark } from "./components/OvisMark.tsx";
+import { PaneCloseConfirm } from "./components/PaneCloseConfirm.tsx";
 import { catchTypeAhead } from "./lib/typeAhead.ts";
 import { goalStatusWord, sessionMenuLines, sizeWords, useSessionStats, workedWords } from "./lib/sessionStats.ts";
 
@@ -297,7 +300,7 @@ export function App() {
   const { prompts, joins: ownJoins, reread: rereadOwnJoins } = useOwnWindowPrompts(relayPairings, pendingKeys, { ownWindow, unlocked: locked === false, machineSessions });
   const updates = useUpdates(locked === false);
   const desktopUpdate = useDesktopUpdate();
-  const { selectedPaneId, setSelectedPaneId, notificationViewTarget, setNotificationViewTarget, terminalPeek, setTerminalPeek, endPeek, pendingLink, linkLanded, setLinkLanded, rosterSeq, linkSince, selectionSince, rosterTick, setRosterTick, linkTick, setLinkTick } = useSelectionState({ initialLink });
+  const { selectedPaneId, setSelectedPaneId, notificationViewTarget, notificationViewTargetRef, setNotificationViewTarget, terminalPeek, setTerminalPeek, endPeek, pendingLink, linkLanded, setLinkLanded, rosterSeq, linkSince, selectionSince, rosterTick, setRosterTick, linkTick, setLinkTick } = useSelectionState({ initialLink });
   const { otherRecheck, otherRosterTick, setOtherRosterTick } = useSplitRecheck();
   const { rosterIn, pendingFile, selectionHint, headerNote, setHeaderNote, note: linkNote, autoSelected, setAutoSelected } = useLinkLanding({ initialLink, otherRecheck, setOtherRosterTick, pendingLink, rosterSeq, setRosterTick, linkLanded, t });
   const inboxMode = useInboxMode({ startsIn: () => pageStartsInInbox(phoneInboxOn(settings), window.matchMedia?.(SHEET_QUERY).matches === true, initialLink) });
@@ -500,6 +503,7 @@ export function App() {
 
   // Nothing is sent: held text waits for its Send or Discard
   const followPaneMove = (machineId: string, from: string, to: string): void => {
+    if (from === to) return;
     carryMovedPane(machineId, from, to);
     if (lastViewedPane("pc", machineId, machineId) === from) rememberViewedPane("pc", machineId, machineId, to);
     updateSettings(({ lockedAgents, agentGroupOf }) => ({
@@ -510,8 +514,8 @@ export function App() {
     if (view.split !== null) setSplit(view.split);
     if (view.selection === null) return;
     const listed = inbox.shownRef.current;
-    // the shown pane moved, not picked: its note stays
-    selectTargetRef.current(machineId, view.selection, undefined, true);
+    // the shown pane moved, not picked: its note stays, and an open inbox thread keeps its view
+    selectTargetRef.current(machineId, view.selection, keptMoveView(notificationViewTargetRef.current, machineId, from), true);
     if (listed) inbox.show();
   };
   const { takeNotificationTargetRef } = useNotificationTargets({ machinesRef, selectTargetRef, selectionHint, pendingLink, pendingFile, setLinkLanded, linkSince, rosterSeq, setLinkTick, load, onLinkWait: () => inbox.leave(), onLanding: closeSettingsForLanding });
@@ -624,9 +628,34 @@ export function App() {
     return { machineId, workspace, cwd: workspace.worktree?.checkout_path ?? inFront?.cwd ?? null, agent: inFront?.agent ?? null, panes };
   };
 
-  // a pane hidden under the mode's list is not closed, typed into, split or zoomed by a key: the shortcuts listen on the window, past its inert slot
-  // nor is an inbox mode thread: the mode's shell has no tab row, split or pane menu to close from
-  const closeOffered = selectedPane !== null && auth?.role !== "watch" && !guideShown && !inbox.shown && !inMode && !paneLocked(selectedPane.pane_id);
+  const handleInboxClosed = (machineId: string, paneId: string): void => {
+    void load();
+    if (terminalPeek?.machineId === machineId && terminalPeek.paneId === paneId) setTerminalPeek(null);
+    if (diffViewing?.machineId === machineId && diffViewing.paneId === paneId) releaseDiff();
+    if (unsentFor?.machineId === machineId && unsentFor.pane.pane_id === paneId) closeUnsent();
+    if (selectedMachineId === machineId && selectedPaneId === paneId) {
+      setFilesOpen(false);
+      inbox.show();
+    }
+  };
+  const threadClose = useInboxThreadClose({
+    machines,
+    inMode,
+    inboxShown: inbox.shown,
+    guideShown,
+    watching: auth?.role === "watch",
+    selectedMachineId,
+    selectedMachine,
+    selectedPane,
+    labelFor: (machineId, pane) => threadDisplayName(machines, machineId, pane, activity),
+    onClosed: handleInboxClosed,
+  });
+
+  // a pane hidden under the mode's list is not closed, typed into, split or zoomed by a key: the shortcuts listen on the window, past its inert slot;
+  // an open inbox thread routes Close pane through its own close controller instead of PaneCanvas
+  const closeOffered = inMode
+    ? threadClose.offered
+    : selectedPane !== null && auth?.role !== "watch" && !guideShown && !inbox.shown && !paneLocked(selectedPane.pane_id);
   const tabCloseOffered = selectedPane !== null && tabStripMounted && auth?.role !== "watch" && !guideShown && !inbox.shown && !inMode;
   // C3 pin 1 (#16): a PC new in the account here takes no keyboard jump into its sessions, only a tap on one
   const keyJumpHeld = (): boolean => selectedMachineId === "local" && pcHeld();
@@ -824,6 +853,10 @@ export function App() {
       searchConversation: selectedSearchable && selectedPaneId !== null ? () => requestSearch(split ? split.active : soloSlot, selectedMachineId, selectedPaneId) : null,
       ...layoutActions({ selectedPaneId: inbox.shown || inMode ? null : selectedPaneId, offer: appLayout, paneSplits: !selectedPane?.own_tab, selection: selectionRef, roster: snapshotRef, load, selectPane, layoutRefused }),
       closePane: !closeOffered ? null : () => {
+        if (inMode) {
+          threadClose.request();
+          return;
+        }
         const target = snapshotRef.current?.panes.find((pane) => pane.pane_id === selectionRef.current.paneId);
         if (target) closeFromPaneMenu(paneActionsRef.current, target);
       },
@@ -832,7 +865,7 @@ export function App() {
       renameTabOf: auth?.role === "watch" || guideShown || inMode ? null : askTabOf(requestRename),
       closeTabOf: auth?.role === "watch" || guideShown || inMode ? null : askTabOf(requestCloseTab),
     }),
-    [closeOffered, tabCloseOffered, requestCloseTab, requestRename, auth?.role, guideShown, inbox.shown, inMode, modeOffered, queueSupported, enterInbox, leaveMode, revealFiles, selectPane, selectTarget, selectedPaneId, selectedPane?.own_tab, selectedMachineId, appLayout, reorderCoordinator, tabStripMounted, setView, view, terminalPeek, endPeek, updateSettings, resolvedTheme, canSignOut, lock, bell.run, enableNotifications, load, layoutRefused, moveRefused, lenses, openSidebarFilter, selectedSearchable, requestSearch, split, soloSlot, settings.webLinks, settings.sidebarBackgroundWorkspaces, openWebPage],
+    [closeOffered, threadClose.request, tabCloseOffered, requestCloseTab, requestRename, auth?.role, guideShown, inbox.shown, inMode, modeOffered, queueSupported, enterInbox, leaveMode, revealFiles, selectPane, selectTarget, selectedPaneId, selectedPane?.own_tab, selectedMachineId, appLayout, reorderCoordinator, tabStripMounted, setView, view, terminalPeek, endPeek, updateSettings, resolvedTheme, canSignOut, lock, bell.run, enableNotifications, load, layoutRefused, moveRefused, lenses, openSidebarFilter, selectedSearchable, requestSearch, split, soloSlot, settings.webLinks, settings.sidebarBackgroundWorkspaces, openWebPage],
   );
 
   useShortcuts(actions, locked === false);
@@ -939,12 +972,28 @@ export function App() {
   ];
   const fromMore = (id: string): RowMenuItem[] => moreItems.filter((item) => item.id === id);
   const moreOnList = inbox.shown;
-  const modeThreadItems: RowMenuItem[] = [
+  const { menu: inboxMoveMenu, setMenu: setInboxMoveMenu, destinations: inboxMoveDestinations, active: inboxMoveActive } = useInboxThreadMoveMenu({
+    inMode,
+    inboxShown: inbox.shown,
+    guideShown,
+    watching: auth?.role === "watch",
+    machineConnected: selectedMachine?.state === "connected",
+    moveOffered: appLayoutOn(selectedMachineId).move,
+    snapshot,
+    pane: selectedPane,
+  }, selectedMachineId);
+  const modeThreadItems: RowMenuItem[] = buildModeThreadItems([
     ...(inboxWide ? [] : fromMore("next-waiting")), ...fromMore("find-group"), ...fromMore("find"),
     ...(foldFind ? [] : paneMoreItems.filter((item) => item.id === "search-conversation")),
     ...fromMore("files"), ...fromMore("copy-link"),
     ...paneMoreItems.filter((item) => item.id === "mirror-width" || item.id === "recover-unsent"),
-  ].map((item) => ({ ...item, divider: false }));
+    ...(inboxMoveDestinations.length > 0 && more && selectedPane ? [{
+      id: "move-workspace",
+      label: t("Move to workspace"),
+      icon: FolderInput,
+      run: () => setInboxMoveMenu({ anchor: more.anchor, machineId: selectedMachineId, tabId: selectedPane.tab_id }),
+    }] : []),
+  ], threadClose.listed ? { label: t("Close pane"), run: threadClose.requestFromMenu, disabled: !threadClose.offered } : null);
   const modeLeadItems: RowMenuItem[] = [
     // a phone's way to another PC stays first in the inbox mode too
     ...fromMore("add-pc"),
@@ -952,14 +1001,16 @@ export function App() {
     ...fromMore("palette"),
   ];
   const modeEndItems: RowMenuItem[] = [
+    ...fromMore("agent-queue").map((item) => ({ ...item, divider: false })),
     ...fromMore("alerts").map((item) => ({ ...item, divider: false })),
     { id: "settings", label: t("Settings"), icon: SettingsGlyph, divider: true, run: () => { actions.counted?.("settings", "menu"); actions.openSettings(); } },
     ...fromMore("sign-out"),
   ];
   const modeAppItems: RowMenuItem[] = [...modeLeadItems, ...modeEndItems];
-  const paletteOnly = inboxWide && (inbox.shown || selectedPane === null);
-  const modeMoreItems: RowMenuItem[] = paletteOnly ? fromMore("palette") : moreOnList ? modeAppItems : inboxWide ? [...fromMore("palette"), ...modeThreadItems.map((item, index) => index === 0 ? { ...item, divider: true } : item)]
-    : [...modeLeadItems, ...modeThreadItems.map((item, index) => index === 0 ? { ...item, divider: true } : item), ...modeEndItems];
+  const modeMoreItems: RowMenuItem[] = buildModeMoreItems(
+    { inboxWide, inboxShown: inbox.shown, hasPane: selectedPane !== null },
+    { palette: fromMore("palette"), lead: modeLeadItems, thread: modeThreadItems, end: modeEndItems, app: modeAppItems },
+  );
 
   const chatShown = !inbox.shown && showsChat(selectedPane, view);
   // From 769px with one pane in view the header is one row, a browser's tab strip: the workspace's tabs and +,
@@ -1013,10 +1064,11 @@ export function App() {
   const listNote = herdrPrefixWaiting ? t("herdr prefix: press a key") : note;
   const openThread = (machineId: string, paneId: string): void => { activateSlotOf({ machineId, paneId }); selectTarget(machineId, paneId, "chat"); };
   const modeList = (column: boolean): ReactNode => (
-    <InboxList ref={inbox.list} machines={sidebarMachines} activity={activity} watching={auth?.role === "watch"} wide={column} filter={inbox.filter} onFilter={inbox.setFilter} query={inbox.query} onQuery={inbox.setQuery} scroll={inbox.scroll} focus={{ ...inbox.focus, row: returnTo }}
+    <InboxList ref={inbox.list} machines={sidebarMachines} activity={activity} watching={auth?.role === "watch"} wide={column} filter={inbox.filter} onFilter={inbox.setFilter} query={inbox.query} onQuery={inbox.setQuery} scroll={inbox.scroll} focus={{ ...inbox.focus, row: threadClose.suppressedReturnRow(returnTo) }}
       current={column && !inbox.shown && selectedPaneId !== null ? sidebarPinKey(selectedMachineId, selectedPaneId) : null}
       onOpen={openThread}
-      onNew={openNewOn} questionReads={inbox.questionReads} summaryReads={inbox.summaryReads}
+      queue={queueSnapshot === null ? undefined : { snapshot: queueSnapshot, onOpen: setQueueOpen, onChange: setQueueSnapshot }}
+      onNew={openNewOn} onNewTab={(machineId, workspaceId) => actions.openNewTab({ machineId, workspaceId })} onClosed={handleInboxClosed} questionReads={inbox.questionReads} summaryReads={inbox.summaryReads}
       more={column ? undefined : { label: moreBase, expanded: more !== null && moreOnList, popup: isSheetWidth ? "dialog" : "menu", onPress: toggleMore }}
       note={column ? undefined : <HeaderNote note={listNote} />} connection={!column && listNote === null ? rosterConnection : null} failure={listError === null ? null : { error: listError, retry: load }} />
   );
@@ -1031,7 +1083,7 @@ export function App() {
         aria-label={round ? t("More") : moreLabel}
         title={round ? t("More") : moreLabel}
         aria-haspopup={isSheetWidth ? "dialog" : "menu"}
-        aria-expanded={(more !== null && !(inMode && moreOnList && !inboxWide)) || groupItems.length > 0}
+        aria-expanded={(more !== null && !(inMode && moreOnList && !inboxWide)) || groupItems.length > 0 || inboxMoveActive}
         onClick={(event) => toggleMore(event.currentTarget)}
       >
         <Ellipsis />
@@ -1239,6 +1291,21 @@ export function App() {
           />
         )}
         {moreGroup && groupItems.length > 0 && <RowMenu anchor={moreGroup.anchor} title={t(moreGroup.kind === "find" ? "Find…" : "Pane and tab…")} items={groupItems} onClose={closeMoreGroup} />}
+        {inboxMoveActive && inboxMoveMenu && (
+          <RowMenu
+            anchor={inboxMoveMenu.anchor}
+            title={t("Move to workspace")}
+            items={inboxMoveDestinations.map((entry): RowMenuItem => ({
+              id: `workspace:${entry.workspace_id}`,
+              label: entry.label,
+              icon: Folder,
+              run: () => {
+                void actions.moveTabToWorkspace({ machineId: inboxMoveMenu.machineId, tabId: inboxMoveMenu.tabId, workspaceId: entry.workspace_id, notice: true }).catch(() => undefined);
+              },
+            }))}
+            onClose={() => setInboxMoveMenu(null)}
+          />
+        )}
 
       <PanePressContext.Provider value={pressPane}>
       <div className="app-body">
@@ -1274,6 +1341,14 @@ export function App() {
         <TelemetryNotice enabled={locked === false && setupGuide.settled && !guideShown} onOpen={() => { setSettingsLinkPage("about"); setSettingsLinkSection("telemetry"); setSettingsOpen(true); }} />
         <MachineActionBanner machines={machines} onSetup={(machine, update = false) => { setDrawerOpen(false); setUpdateRemote(update); setMachineDialog(machine); }} />
         {layoutNotice && <p className="pane-notice" role="alert">{layoutNotice}</p>}
+        {threadClose.error && inMode && !inbox.shown && (
+          <div className="thread-close-error" role="alert">
+            <span className="thread-close-error-text">{threadClose.error.message}{threadClose.error.detail !== null && <><br /><code>{threadClose.error.detail}</code></>}</span>
+            <button type="button" className="icon-button thread-close-error-dismiss" aria-label={t("Dismiss")} onClick={threadClose.clearError}>
+              <X aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {/* the last answer that got through: a listener does not stop because herdr's ping failed */}
         {exposure && !(exposureDirect && directNotice.dismissed) && <LanExposureNotice host={exposure.host} direct={exposureDirect} onOpen={() => { setSettingsLinkPage("environments"); setSettingsOpen(true); }} onDismiss={directNotice.dismiss} />}
         {relayNoticeInfo && !relayNotice.dismissed && <RelayNotice notice={relayNoticeInfo} onOpen={() => { setSettingsLinkPage("environments"); setSettingsLinkSection("account"); setSettingsOpen(true); }} onDismiss={relayNotice.dismiss} />}
@@ -1508,6 +1583,7 @@ export function App() {
         worktrees={machines.find((m) => m.id === newSessionMachineId)?.snapshot?.workspaces.flatMap((workspace) => workspace.worktree?.is_linked_worktree ? [workspace.worktree.checkout_path] : []) ?? []}
         open={newSessionOpen}
         tab={newTab}
+        snapshot={machines.find((m) => m.id === newSessionMachineId)?.snapshot ?? null}
         defaultCwd={newSessionMachineId === selectedMachineId ? selectedPane?.cwd ?? null : null}
         prefill={newPrefill}
         onDraft={setNewFields}
@@ -1590,6 +1666,7 @@ export function App() {
       <MachineContext.Provider value="local">
         <AgentQueueDialog open={queueOpen !== false} initialTaskId={typeof queueOpen === "string" ? queueOpen : undefined} snapshot={queueSnapshot} watching={auth?.role === "watch"} defaultFolder={selectedMachineId === "local" ? (selectedPane?.foreground_cwd ?? selectedPane?.cwd ?? null) : null} onClose={() => setQueueOpen(false)} onChange={setQueueSnapshot} onOpenPane={(paneId) => { setQueueOpen(false); selectTarget("local", paneId); void load(); }} />
       </MachineContext.Provider>
+      <PaneCloseConfirm closing={threadClose.closing} onClose={threadClose.clearClosing} onConfirm={threadClose.confirmClosing} />
       <CommandPalette key={selectedMachineId} machines={sidebarMachines} onSelect={selectTarget} open={paletteOpen} initialQuery={paletteQuery} onClose={() => setPaletteOpen(false)} snapshot={snapshot} online={selectedMachine?.state === "connected"} selectedPaneId={selectedPaneId}
         view={terminalPeek !== null ? "terminal" : view} actions={actions} watching={viewOnly(selectedMachineId)} inboxMode={inMode} agentCalls={shownHealth?.herdr?.runtime === "herdr-core"} />
       <MarkdownLinkMenu />
