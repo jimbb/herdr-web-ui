@@ -19,7 +19,7 @@ describe("the agent queue's view of a pane", () => {
 
     const working = { ...resting, agent_status: "working" as const };
     h.herdrSays(working);
-    handlers.onResync?.([working], new Set());
+    handlers.onResync?.([working], new Set(), Date.now());
     expect(h.queueStatuses.at(-1)).toEqual({ paneId: "p1", status: "working", agent: "codex" });
   });
 
