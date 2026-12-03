@@ -649,6 +649,8 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       if (!remoteHc && agentRead.get(pane.pane_id) === read && pane.agent_status === "working" && restingClaude(pane.pane_id, pane.agent, "working") !== "working") restedOnTranscript.add(pane.pane_id);
     }
     options.openCodeState?.reconcile(named.panes, promptCheckpoint);
+    // every snapshot refreshes which pane is whose child: one unlinked or gone ends its parent's hold after the grace
+    retellChildParents(childHold.relink(named.panes, statusNow()));
     return named;
   };
   const backgroundOf = (paneId: string): number => {
@@ -834,9 +836,13 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
   }
 
   function waitsRanOut(): void {
+    // a resting parent's grace after its last busy child ran out: its hold ends, told as any wait's end
+    retellChildParents(childHold.expire(statusNow()));
     for (const paneId of [...waits.tick(), ...gjcWaits.tick().filter((paneId) => gjcLives.has(paneId))]) {
       const status = completions.current(paneId);
       if (status === undefined) continue;
+      // a child whose own wait ended no longer holds its parent but for the grace
+      retellChildParents(childHold.status(paneId, status, statusNow(), waits.waiting(paneId) || gjcWaiting(paneId)));
       broadcastAll(paneStatus(paneId, status));
       alert(paneId, alertStatus(status, waitingOn(paneId)));
       claudeFailHeldEnds(paneId);
@@ -984,7 +990,8 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
   /** `askedAt`: a status replayed from a snapshot asked for then, which the queue takes as that snapshot (`pending.baseline`) */
   function reportStatus(paneId: string, raw: AgentStatus, agent: string | null, { askedAt, time, error }: { askedAt?: number; time?: CoreStatusTime; error?: string } = {}): void {
     const agentError = agentErrors.status(paneId, raw, error);
-    const changedParents = childHold.status(paneId, raw, statusNow());
+    // a child at rest that waits on background work of its own still holds its parent; a hold of its own children does already
+    const changedParents = childHold.status(paneId, raw, statusNow(), waits.waiting(paneId) || gjcWaiting(paneId));
     const told = toldFailures.get(paneId);
     if (told !== undefined) {
       if (told.agent !== agent || (told.rested && raw === "working")) toldFailures.delete(paneId);
@@ -1037,9 +1044,10 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     if (tracker === taskAgents && taskAgents.stale(paneId)) void paneGet(paneId).then((pane) => taskAgents.track(pane)).catch(() => undefined);
   }
 
-  function retellChildParents(parents: ReadonlySet<string>): void {
+  /** `read`: the panes a snapshot just read, for a parent no event or earlier read told of yet */
+  function retellChildParents(parents: ReadonlySet<string>, read: readonly HerdrPane[] = []): void {
     for (const parentId of parents) {
-      const status = completions.current(parentId) ?? lastPanes?.get(parentId)?.agent_status;
+      const status = completions.current(parentId) ?? lastPanes?.get(parentId)?.agent_status ?? read.find((pane) => pane.pane_id === parentId)?.agent_status;
       if (status === undefined) continue;
       broadcastAll(paneStatus(parentId, status));
       const effective = alertStatus(status, waitingOn(parentId));
@@ -1339,7 +1347,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       const withAgent = new Set(panes.filter((pane) => pane.agent != null).map((pane) => pane.pane_id));
       keepBuiltInBrowserTokens(new Set([...withAgent, ...panes.filter((pane) => newer.has(pane.pane_id)).map((pane) => pane.pane_id)]), askedAt, new Set(panes.map((pane) => pane.pane_id)), withAgent);
       const projected = panes.map((pane) => ({ ...pane, agent_status: resting(pane.pane_id, pane.agent, pane.agent_status) }));
-      childHold.sync(projected, statusNow());
+      const holdChanged = childHold.sync(projected, statusNow());
       for (const pane of projected) {
         agentErrors.seen(pane.pane_id, pane.agent_status);
         if (pane.agent === "claude" || pane.agent === "opencode" || holdsTaskTurn(pane.agent)) waits.seed(pane.pane_id, pane.agent_status);
@@ -1385,6 +1393,8 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
         if (read || status !== "working") pending.baseline(pane.pane_id, queueStatus(pane.pane_id, status), askedAt);
         drainPending(pane.pane_id);
       }
+      // a known parent whose hold the snapshot changed (a working child it lists): told as a status of its own
+      retellChildParents(holdChanged, projected);
     },
     onReconciled: (panes) => {
       const verified = new Set(openCodeNativeState().panes);
@@ -1398,7 +1408,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     },
     onResync: (panes, newer, askedAt = Date.now()) => {
       const projected = panes.map((pane) => ({ ...pane, agent_status: resting(pane.pane_id, pane.agent, pane.agent_status) }));
-      childHold.sync(projected, statusNow());
+      const holdChanged = childHold.sync(projected, statusNow());
       finishes.resync(completions, projected, newer);
       const settled = (pane: HerdrPane): AgentStatus => completions.current(pane.pane_id) ?? pane.agent_status;
       // read from a snapshot: one asked for before an Enter says nothing of its turn. A pane with an event since has it already
@@ -1408,6 +1418,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       }
       for (const pane of panes) if (!newer.has(pane.pane_id) && (pane.agent === "claude" || pane.agent === "opencode" || holdsTaskTurn(pane.agent))) waits.status(pane.pane_id, settled(pane));
       push.resync(panes.map((pane) => ({ ...pane, agent_status: cards.status(pane.pane_id, alertStatus(settled(pane), waitingOn(pane.pane_id))) })), newer);
+      retellChildParents(holdChanged, projected);
     },
     onPaneEnded: (paneId) => {
       paneGone(paneId);

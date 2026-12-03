@@ -9,24 +9,45 @@ export class ChildBackgroundHold {
 
   constructor(private readonly graceMs = WAIT_GRACE_MS) {}
 
+  /** A baseline or a resync: every pane's link and whether it is busy, as the snapshot reads them. The parents whose hold changed. */
   sync(panes: readonly Pick<HerdrPane, "pane_id" | "parent_pane_id" | "agent_status" | "background_wait">[], now: number): Set<string> {
-    const before = new Set(this.heldParents(now));
-    const live = new Set(panes.map((pane) => pane.pane_id));
-    this.parentOf.clear();
+    const before = this.heldParents(now);
+    this.link(panes, now);
     for (const pane of panes) {
-      if (pane.parent_pane_id && pane.parent_pane_id !== pane.pane_id) this.parentOf.set(pane.pane_id, pane.parent_pane_id);
       if (pane.agent_status === "working" || pane.agent_status === "blocked" || pane.background_wait === true) this.busy.add(pane.pane_id);
       else this.busy.delete(pane.pane_id);
     }
-    for (const paneId of [...this.busy]) if (!live.has(paneId)) this.busy.delete(paneId);
-    for (const paneId of [...this.graceUntil.keys()]) if (!live.has(paneId)) this.graceUntil.delete(paneId);
-    return symmetricDifference(before, new Set(this.heldParents(now)));
+    return symmetricDifference(before, this.heldParents(now));
   }
 
-  status(paneId: string, status: AgentStatus, now: number): Set<string> {
+  /**
+   * Any snapshot read: the links alone (which child is whose, which pane is gone), never the statuses events told since.
+   * A busy child unlinked or gone gives its old parent the grace. The parents whose hold changed.
+   */
+  relink(panes: readonly Pick<HerdrPane, "pane_id" | "parent_pane_id">[], now: number): Set<string> {
+    const before = this.heldParents(now);
+    this.link(panes, now);
+    return symmetricDifference(before, this.heldParents(now));
+  }
+
+  private link(panes: readonly Pick<HerdrPane, "pane_id" | "parent_pane_id">[], now: number): void {
+    const live = new Set(panes.map((pane) => pane.pane_id));
+    const next = new Map<string, string>();
+    for (const pane of panes) if (pane.parent_pane_id && pane.parent_pane_id !== pane.pane_id) next.set(pane.pane_id, pane.parent_pane_id);
+    for (const [child, parent] of this.parentOf) {
+      if (this.busy.has(child) && next.get(child) !== parent && live.has(parent)) this.graceUntil.set(parent, now + this.graceMs);
+    }
+    this.parentOf.clear();
+    for (const [child, parent] of next) this.parentOf.set(child, parent);
+    for (const paneId of [...this.busy]) if (!live.has(paneId)) this.busy.delete(paneId);
+    for (const paneId of [...this.graceUntil.keys()]) if (!live.has(paneId)) this.graceUntil.delete(paneId);
+  }
+
+  /** `waiting`: the pane at rest waits itself (its own background work, or a child of its own), which holds its parent too */
+  status(paneId: string, status: AgentStatus, now: number, waiting = false): Set<string> {
     const before = new Set(this.heldParents(now));
     const wasBusy = this.busy.has(paneId);
-    const isBusy = status === "working" || status === "blocked";
+    const isBusy = status === "working" || status === "blocked" || waiting;
     if (isBusy) this.busy.add(paneId); else this.busy.delete(paneId);
     if (wasBusy && !isBusy) {
       const parent = this.parentOf.get(paneId);
@@ -58,13 +79,26 @@ export class ChildBackgroundHold {
     return this.heldParents(now).has(paneId);
   }
 
+  /**
+   * The graces that ran out by `now`, ended: the parents whose hold that changed, to be told (status.ts waitsRanOut).
+   * Only this forgets a grace: a read in between (a snapshot) sees it ended without taking the news from here.
+   */
+  expire(now: number): Set<string> {
+    const due = [...this.graceUntil].filter(([, until]) => until <= now);
+    if (due.length === 0) return new Set();
+    const before = this.heldParents(Math.min(...due.map(([, until]) => until)) - 1);
+    for (const [paneId] of due) this.graceUntil.delete(paneId);
+    return symmetricDifference(before, this.heldParents(now));
+  }
+
+  /** the parents of a busy child, and those in their grace, with every ancestor of each */
   private heldParents(now: number): Set<string> {
-    for (const paneId of [...this.graceUntil.keys()]) if (this.graceUntil.get(paneId)! <= now) this.graceUntil.delete(paneId);
     const held = new Set<string>();
-    for (const [child, parent] of this.parentOf) {
-      if (!this.busy.has(child) && (this.graceUntil.get(parent) ?? 0) <= now) continue;
-      for (let current: string | undefined = parent; current !== undefined; current = this.parentOf.get(current)) held.add(current);
-    }
+    const holdFrom = (start: string): void => {
+      for (let current: string | undefined = start; current !== undefined && !held.has(current); current = this.parentOf.get(current)) held.add(current);
+    };
+    for (const [child, parent] of this.parentOf) if (this.busy.has(child)) holdFrom(parent);
+    for (const [paneId, until] of this.graceUntil) if (until > now) holdFrom(paneId);
     return held;
   }
 }
