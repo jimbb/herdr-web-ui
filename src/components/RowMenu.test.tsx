@@ -6,6 +6,16 @@ import { openPage, type Page } from "../lib/page.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { SHEET_QUERY } from "../lib/sheets.ts";
 import { RowMenu, type RowMenuItem } from "./RowMenu.tsx";
+<<<<<<< HEAD
+=======
+
+const node = (): HTMLElement => ({
+  isConnected: true, offsetWidth: 200, offsetHeight: 100, clientHeight: 100, scrollHeight: 100, dataset: {},
+  getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+  querySelector: () => null, querySelectorAll: () => [], contains: () => false, closest: () => null,
+  focus() {}, addEventListener() {}, removeEventListener() {},
+}) as unknown as HTMLElement;
+>>>>>>> 7e8572683 (feat(new-workspace): offer ten recent folders and load ten more on request)
 
 describe("how the row menu closes from outside it", () => {
   let page: Page;
@@ -13,6 +23,7 @@ describe("how the row menu closes from outside it", () => {
   let closes: number;
   let menuHeight: number;
 
+<<<<<<< HEAD
   beforeEach(() => {
     page = openPage();
     document.body.style.overflowX = "visible";
@@ -23,6 +34,11 @@ describe("how the row menu closes from outside it", () => {
 
   const node = (parent: HTMLElement = document.body) => parent.appendChild(document.createElement("div"));
   async function draw(phone: boolean, anchor = node(), { point, useItems }: { readonly point?: { x: number; y: number }; readonly useItems?: () => RowMenuItem[] } = {}): Promise<void> {
+=======
+  async function draw(phone: boolean, anchor = node(), { point, menuNode = node(), useItems }: { readonly point?: { x: number; y: number }; readonly menuNode?: HTMLElement; readonly useItems?: () => RowMenuItem[] } = {}): Promise<void> {
+    for (const key of ["window", "document", "navigator", "getComputedStyle", "localStorage", "IS_REACT_ACT_ENVIRONMENT"]) descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    events = new EventTarget();
+>>>>>>> 7e8572683 (feat(new-workspace): offer ten recent folders and load ten more on request)
     frames = [];
     closes = 0;
     page.window.innerWidth = phone ? 390 : 1280;
@@ -127,11 +143,19 @@ describe("how the row menu closes from outside it", () => {
 
   it("stays open on a Show more item and hands the focus to the item that takes its place", async () => {
     const focused: string[] = [];
+<<<<<<< HEAD
+=======
+    const buttons = () => renderer!.root.findAll((found) => found.type === "button" && typeof found.props["data-item"] === "string");
+    const menuNode = Object.assign(node(), {
+      querySelectorAll: () => buttons().map((button) => ({ getAttribute: () => button.props["data-item"], focus: () => focused.push(button.props["data-item"]) })),
+    });
+>>>>>>> 7e8572683 (feat(new-workspace): offer ten recent folders and load ten more on request)
     function useGrowingItems(): RowMenuItem[] {
       const [count, setCount] = useState(1);
       const folders = Array.from({ length: count }, (_, index) => ({ id: `folder-${index}`, label: `folder ${index}`, icon: Pencil, run() {} }));
       return count < 3 ? [...folders, { id: "more", label: "Show more", icon: Pencil, keepOpen: true, run: () => setCount((shown) => shown + 1) }] : folders;
     }
+<<<<<<< HEAD
     await draw(false, node(), { useItems: useGrowingItems });
     const menu = document.querySelector('[role="menu"]');
     if (!menu) throw new Error("Expected a desktop row menu");
@@ -144,6 +168,25 @@ describe("how the row menu closes from outside it", () => {
       const button = menu.querySelector<HTMLButtonElement>(`button[data-item="${id}"]`);
       if (!button) throw new Error(`Expected a row menu button for ${id}`);
       button.click();
+=======
+    await draw(false, node(), { menuNode, useItems: useGrowingItems });
+    const press = (id: string) => act(async () => buttons().find((button) => button.props["data-item"] === id)!.props.onClick());
+
+    await press("more");
+    expect(closes).toBe(0);
+    expect(focused).toEqual(["folder-1"]);
+    await press("more");
+    expect(closes).toBe(0);
+    expect(buttons().map((button) => button.props["data-item"])).toEqual(["folder-0", "folder-1", "folder-2"]);
+    expect(focused).toEqual(["folder-1", "folder-2"]);
+    await press("folder-0");
+    expect(closes).toBe(1);
+  });
+
+  it("repositions an open desktop menu that grows near the bottom of the viewport", async () => {
+    const row = Object.assign(node(), {
+      getBoundingClientRect: () => ({ top: 600, bottom: 620, left: 212, right: 332 }),
+>>>>>>> 7e8572683 (feat(new-workspace): offer ten recent folders and load ten more on request)
     });
 
     await press("more");

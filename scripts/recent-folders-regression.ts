@@ -237,7 +237,11 @@ try {
             for (let loaded = 10; loaded < paged.length; loaded += 10) {
               assert.deepEqual(await titles(chips), paged.slice(0, loaded), "a phone's row holds ten folders, then ten more for each +N");
               assert.equal(await more.innerText(), `+${paged.length - loaded}`);
+<<<<<<< HEAD
               assert.equal(await more.getAttribute("aria-label"), `+${paged.length - loaded}: ${nextPage(loaded)}`);
+=======
+              assert.equal(await more.getAttribute("aria-label"), nextPage(loaded));
+>>>>>>> 7e8572683 (feat(new-workspace): offer ten recent folders and load ten more on request)
               if (loaded === 10) {
                 await more.scrollIntoViewIfNeeded();
                 await page.screenshot({ path: join(evidence, `recent-folders-paged-${width}-${theme}.png`) });
