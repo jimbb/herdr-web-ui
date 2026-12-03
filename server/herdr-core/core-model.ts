@@ -65,7 +65,7 @@ export type SessionNote = (address: string, status: HcStatus | null | undefined,
  *   `reason: "holder_lost"`), so every terminal of this core lost its program at once.
  */
 export type CoreChange =
-  | { type: "status"; terminal: string; status: HcStatus | null; shown: AgentStatus; agent: string | null; core_status_time?: CoreStatusTime }
+  | { type: "status"; terminal: string; status: HcStatus | null; shown: AgentStatus; agent: string | null; core_status_time?: CoreStatusTime; agent_error?: string }
   | { type: "created" | "exited" | "closed" | "updated"; terminal?: string }
   | { type: "layout" }
   | { type: "holder_lost" };
@@ -112,7 +112,7 @@ export function coreModel({ firstTurn, host, observeSeen, noteSession }: CoreMod
     known.set(record["address"], { status, time: coreStatusTime(status, record["status_ms"]), front: foregroundOf(record["foreground"]), cwd: typeof record["cwd"] === "string" ? record["cwd"] : undefined, argv: Array.isArray(record["argv"]) && record["argv"].every((word) => typeof word === "string") ? record["argv"] : undefined, pid: typeof record["pid"] === "number" ? record["pid"] : null, title: typeof record["title"] === "string" ? record["title"] : null, turn, first, labels, shown: shownStatusOf(status, turn, labels, first) });
     observeSeen?.(record["address"], turn, labels);
   };
-  const told = (paneId: string, status: HcStatus | null, shown: AgentStatus, time = known.get(paneId)?.time): CoreChange => ({ type: "status", terminal: paneId, status, shown, agent: agentNow(status, known.get(paneId)), ...(time ? { core_status_time: time } : {}) });
+const told = (paneId: string, status: HcStatus | null, shown: AgentStatus, time = known.get(paneId)?.time): CoreChange => ({ type: "status", terminal: paneId, status, shown, agent: agentNow(status, known.get(paneId)), ...(time ? { core_status_time: time } : {}), ...(status?.state === "error" && status.msg ? { agent_error: status.msg } : {}) });
   const changed = (type: "created" | "exited" | "closed" | "updated", paneId: string | undefined): CoreChange => (paneId ? { type, terminal: paneId } : { type });
   /** A turn or a look (the `herdr.seen` label) that changes what a terminal shows is told as its status. */
   const retell = (paneId: string): CoreChange[] => {

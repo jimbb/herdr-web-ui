@@ -1405,7 +1405,7 @@ async function subscribe(hc: HcConnection, socket: Socket<ConnectionState>, requ
   };
   let timed = false;
   const tell = (change: Extract<CoreChange, { type: "status" }>) => {
-    if (!acp?.forPane(change.terminal) && statusPanes.has(change.terminal)) emit(STATUS_EVENT, { pane_id: change.terminal, agent_status: change.shown, agent: change.agent, core_status_time: timed ? change.core_status_time : undefined });
+    if (!acp?.forPane(change.terminal) && statusPanes.has(change.terminal)) emit(STATUS_EVENT, { pane_id: change.terminal, agent_status: change.shown, agent: change.agent, core_status_time: timed ? change.core_status_time : undefined, ...(change.agent_error === undefined ? {} : { agent_error: change.agent_error }) });
   };
   const deliver = (changes: readonly CoreChange[]) => {
     for (const change of changes) {

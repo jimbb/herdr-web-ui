@@ -58,6 +58,8 @@ import type { UsageLoginService } from "../usage-login.ts";
 import type { UsageService } from "../usage.ts";
 import { type Client, send } from "./connections.ts";
 import { SidebarTurns } from "./sidebar-turns.ts";
+import { ChildBackgroundHold } from "./child-background-hold.ts";
+import { AgentErrorRest } from "./agent-error-rest.ts";
 import type { TelemetryIngress, TelemetrySurface } from "../../shared/telemetry.ts";
 
 const VISIT_READ_MS = 10 * 60_000;
@@ -200,6 +202,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     onFound: (paneId) => completions.adopt(paneId, "letta", []),
   });
   const waits = new BackgroundWait(options.statusNow ?? Date.now, options.backgroundWait);
+  const childHold = new ChildBackgroundHold(options.backgroundWait?.grace);
   /**
    * GJC's waits on the jobs its turns left running (gjcChanged), kept apart from `waits`, which the other agents'
    * trackers share: nothing GJC reads, a late discovery included, ends or holds another agent's wait, nor theirs GJC's.
@@ -217,7 +220,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
   };
   const forgetGjcWait = (paneId: string): void => { gjcWaits.forget(paneId); gjcLives.delete(paneId); };
   /** whether a pane at rest waits on background work: its agent tracker's wait, or GJC's */
-  const waitingOn = (paneId: string): boolean => waits.waiting(paneId) || gjcWaiting(paneId);
+  const waitingOn = (paneId: string): boolean => waits.waiting(paneId) || gjcWaiting(paneId) || childHold.holds(paneId, statusNow());
   /** herdr-core panes whose agent asks on screen what it did not report (server/card-waits.ts); read with state of their own, as a prompt watch is */
   const cardOpenCode = new OpenCodePromptState();
   const cardOmp: OmpLookups = new Map();
@@ -852,7 +855,8 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
 
   const bridgeAgents = machines ? null : bridgeAgentNews(() => broadcastAll({ type: "session-changed" }));
 
-  function onStatus(paneId: string, read: AgentStatus, agent: string | null, replay?: { before: AgentStatus; agent: string | null; askedAt?: number }, time?: CoreStatusTime): void {
+  const agentErrors = new AgentErrorRest();
+  function onStatus(paneId: string, read: AgentStatus, agent: string | null, replay?: { before: AgentStatus; agent: string | null; askedAt?: number }, time?: CoreStatusTime, error?: string): void {
     // Provider aliases of a recognized OmO are not a change of agent; a shell or another kind is.
     options.observeHookAgent?.(paneId, agent !== null && OMO_ALIASES.includes(agent) && omo.runs(paneId) ? "omo" : agent);
     if (agent !== "opencode" && (!replay || agent || read !== "unknown")) {
@@ -917,7 +921,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       waits.forget(paneId);
       return;
     }
-    reportStatus(paneId, raw, agent, { askedAt: replay?.askedAt, time });
+    reportStatus(paneId, raw, agent, { askedAt: replay?.askedAt, time, error });
   }
 
   /**
@@ -978,7 +982,10 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
   });
 
   /** `askedAt`: a status replayed from a snapshot asked for then, which the queue takes as that snapshot (`pending.baseline`) */
-  function reportStatus(paneId: string, raw: AgentStatus, agent: string | null, { askedAt, time }: { askedAt?: number; time?: CoreStatusTime } = {}): void {
+  function reportStatus(paneId: string, raw: AgentStatus, agent: string | null, { askedAt, time, error }: { askedAt?: number; time?: CoreStatusTime; error?: string } = {}): void {
+    if (raw === "working") agentErrors.working(paneId);
+    const errorNow = agentErrors.error(paneId, error);
+    const changedParents = childHold.status(paneId, raw, statusNow());
     const told = toldFailures.get(paneId);
     if (told !== undefined) {
       if (told.agent !== agent || (told.rested && raw === "working")) toldFailures.delete(paneId);
@@ -995,7 +1002,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     const claudeFailedNow = claudeEnd === "failed" && !claudeFailed.has(paneId);
     if (claudeFailedNow) claudeFailed.add(paneId);
     const claudeAnswered = claudeEnd === "answered" && claudeFailed.delete(paneId);
-    const failedRest = (codexFailed.has(paneId) || (agent === "claude" && claudeFailed.has(paneId))) && raw !== "blocked";
+    const failedRest = (codexFailed.has(paneId) || (agent === "claude" && claudeFailed.has(paneId)) || errorNow) && raw !== "blocked";
     const status = completions.observe(paneId, failedRest || claudeAnswered ? "idle" : raw, omo.runs(paneId) ? "omo" : gjc.runs(paneId) ? "gjc" : agent, failedRest ? "failed" : claudeAnswered ? "answered" : undefined);
     if (askedAt === undefined) pending.status(paneId, queueStatus(paneId, status)); else pending.baseline(paneId, queueStatus(paneId, status), askedAt);
     drainPending(paneId);
@@ -1020,13 +1027,26 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       void Promise.race([codexRest(paneId), new Promise<void>((resolve) => { timer = setTimeout(resolve, CODEX_LOOK_MS); })])
         .then(() => { clearTimeout(timer); if (codexTurns.get(paneId) === turn && completions.current(paneId) === status) tell(); });
     } else tell();
+    retellChildParents(changedParents);
     if (claudeFailedNow && status === "idle" && !toldFailures.has(paneId)) claudeFailedAlert(paneId);
+    if (errorNow && status === "idle") push.onFailed(paneId).catch(logPushError);
     if (claudeEnd === "answered") claudeLooked.delete(paneId);
     if (tracker === opencodeAgents && opencodeAgents.sessionOf(paneId)?.live !== true) {
       const begun = opencodeAgents.beginRead();
       void paneGet(paneId).then((pane) => { if (opencodeAgents.ensure(pane, begun)) void opencodeAgents.poll(paneId); }).catch(() => undefined);
     }
     if (tracker === taskAgents && taskAgents.stale(paneId)) void paneGet(paneId).then((pane) => taskAgents.track(pane)).catch(() => undefined);
+  }
+
+  function retellChildParents(parents: ReadonlySet<string>): void {
+    for (const parentId of parents) {
+      const status = completions.current(parentId) ?? lastPanes?.get(parentId)?.agent_status;
+      if (status === undefined) continue;
+      broadcastAll(paneStatus(parentId, status));
+      const effective = alertStatus(status, waitingOn(parentId));
+      options.onQueuePaneStatus?.(parentId, effective, agentNow.get(parentId) ?? lastPanes?.get(parentId)?.agent ?? null);
+      alert(parentId, effective);
+    }
   }
 
   /**
@@ -1259,6 +1279,8 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
   const shellSnapshots = new WeakSet<HerdrPane>();
   const snapshotVerifications = new WeakMap<HerdrPane, number>();
   function paneGone(paneId: string): void {
+    retellChildParents(childHold.gone(paneId, statusNow()));
+    agentErrors.clear(paneId);
     sidebarTurns.vacated(paneId);
     copilotActivity.forget(paneId);
     cards.forget(paneId);
@@ -1318,6 +1340,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       const withAgent = new Set(panes.filter((pane) => pane.agent != null).map((pane) => pane.pane_id));
       keepBuiltInBrowserTokens(new Set([...withAgent, ...panes.filter((pane) => newer.has(pane.pane_id)).map((pane) => pane.pane_id)]), askedAt, new Set(panes.map((pane) => pane.pane_id)), withAgent);
       const projected = panes.map((pane) => ({ ...pane, agent_status: resting(pane.pane_id, pane.agent, pane.agent_status) }));
+      childHold.sync(projected, statusNow());
       for (const pane of projected) if (pane.agent === "claude" || pane.agent === "opencode" || holdsTaskTurn(pane.agent)) waits.seed(pane.pane_id, pane.agent_status);
       const alerted = projected.map((pane) => ({ ...pane, agent_status: cards.status(pane.pane_id, alertStatus(pane.agent_status, waitingOn(pane.pane_id))) }));
       // web push alone hears a new pane's first reading as a change from its creation; everything else takes the
@@ -1373,6 +1396,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     },
     onResync: (panes, newer, askedAt = Date.now()) => {
       const projected = panes.map((pane) => ({ ...pane, agent_status: resting(pane.pane_id, pane.agent, pane.agent_status) }));
+      childHold.sync(projected, statusNow());
       finishes.resync(completions, projected, newer);
       const settled = (pane: HerdrPane): AgentStatus => completions.current(pane.pane_id) ?? pane.agent_status;
       // read from a snapshot: one asked for before an Enter says nothing of its turn. A pane with an event since has it already
@@ -1407,6 +1431,8 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       push.onTerminalsLost().catch(logPushError);
     },
     onPaneMoved: (from, to, status) => {
+      childHold.moved(from, to);
+      agentErrors.moved(from, to);
       moveBuiltInBrowserToken(from, to);
       sidebarTurns.vacated(from);
       options.paneVacated?.(from);
