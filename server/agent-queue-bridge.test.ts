@@ -1,6 +1,12 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { QueueSnapshot, QueueTask } from "../shared/agent-queue.ts";
 import { AgentQueueBridge, DEFAULT_LAUNCH_TIMEOUT_MS, handleAgentQueueRequest } from "./agent-queue-bridge.ts";
+import { handleRequest, type ServerContext } from "./dispatch.ts";
+import * as herdr from "./herdr/client.ts";
+import { createServer } from "./index.ts";
 
 const snapshot: QueueSnapshot = {
   version: 1,
@@ -86,29 +92,84 @@ describe("agent queue bridge", () => {
     expect(await seen[0]!.text()).toContain("hello");
   });
 
-  it("accepts queue snapshots from the service stream and exposes availability", async () => {
+  it("accepts queue snapshots from the service stream and clears availability and cache when down", async () => {
     const requests: string[] = [];
+    let eventsSse: ReturnType<typeof openSse> | undefined;
+    let serviceDown = false;
     const bridge = new AgentQueueBridge({
       token: "service-token",
       getPreferences: () => ({ revision: 0, settings: {} }),
-      fetch: async (input) => {
+      fetch: async (input, init) => {
         const path = new URL(input.toString()).pathname;
         requests.push(path);
-        if (path === "/api/queue") return Response.json(snapshot);
-        if (path === "/api/queue/events") return new Response(stream(`event: queue\ndata: ${JSON.stringify(snapshot)}\n\n`), { headers: { "content-type": "text/event-stream" } });
+        if (path === "/api/queue/events") {
+          if (serviceDown) return new Response(null, { status: 503 });
+          eventsSse = openSse(`event: queue\ndata: ${JSON.stringify(snapshot)}\n\n`, init?.signal ?? undefined);
+          return new Response(eventsSse.body, { headers: { "content-type": "text/event-stream" } });
+        }
         return new Response(null, { status: 204 });
       },
-      reconnectMs: 1,
+      reconnectMs: 100,
     });
     const received: QueueSnapshot[] = [];
     bridge.subscribe((next) => received.push(next));
-    expect(await bridge.availableNow()).toBe(true);
+    expect(bridge.available()).toBe(false);
+    expect(bridge.cachedSnapshot()).toBeNull();
+
     bridge.start();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    bridge.stop();
+    await waitUntil(() => bridge.available() && bridge.cachedSnapshot() !== null);
     expect(requests).toContain("/api/queue/events");
+    expect(requests).not.toContain("/api/queue");
     expect(bridge.cachedSnapshot()).toEqual(snapshot);
     expect(received.at(-1)).toEqual(snapshot);
+
+    serviceDown = true;
+    eventsSse?.close();
+    await waitUntil(() => !bridge.available());
+    expect(bridge.cachedSnapshot()).toBeNull();
+
+    bridge.stop();
+  });
+
+  it("advertises agent_queue on /api/health from the events stream without calling GET /api/queue", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "ovis-queue-health-"));
+    const ping = spyOn(herdr, "ping").mockResolvedValue({ version: "fixture", protocol: 22, terminal_attach: false, terminal_mirror: true });
+    let eventsSse: ReturnType<typeof openSse> | undefined;
+    let serviceDown = false;
+    const requests: string[] = [];
+    const bridge = new AgentQueueBridge({
+      token: "service-token",
+      reconnectMs: 100,
+      getPreferences: () => ({ revision: 0, settings: {} }),
+      fetch: async (input, init) => {
+        const path = new URL(input.toString()).pathname;
+        requests.push(path);
+        if (path === "/api/queue/events") {
+          if (serviceDown) return new Response(null, { status: 503 });
+          eventsSse = openSse(`event: queue\ndata: ${JSON.stringify(snapshot)}\n\n`, init?.signal ?? undefined);
+          return new Response(eventsSse.body, { headers: { "content-type": "text/event-stream" } });
+        }
+        return new Response(null, { status: 204 });
+      },
+    });
+    const app = createServer({ port: 0, hostname: "127.0.0.1", stateDir, token: "", tailscaleOwner: null, machines: false, sidecar: false, agentQueue: bridge });
+    const ctx: ServerContext = { ...app.context, requestIP: () => ({ address: "127.0.0.1" }), timeout: () => {}, upgrade: () => false };
+    const readHealth = async () => (await (await handleRequest(new Request(`http://127.0.0.1:${app.port}/api/health?scope=bridge`, { headers: { host: `127.0.0.1:${app.port}` } }), ctx))!.json()) as { agent_queue?: boolean };
+    try {
+      await waitUntil(() => bridge.available());
+      expect((await readHealth()).agent_queue).toBe(true);
+      expect(requests).not.toContain("/api/queue");
+
+      serviceDown = true;
+      eventsSse?.close();
+      await waitUntil(() => !bridge.available());
+      expect((await readHealth()).agent_queue).toBeUndefined();
+      expect(requests).not.toContain("/api/queue");
+    } finally {
+      app.stop();
+      ping.mockRestore();
+      rmSync(stateDir, { recursive: true, force: true });
+    }
   });
 
   it("launches from the service event and reports the pane and pid", async () => {

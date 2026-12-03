@@ -33,7 +33,7 @@ export interface AgentQueueBridgeOptions {
 
 export interface AgentQueueBridgeLike {
   readonly available: () => boolean;
-  readonly availableNow: () => Promise<boolean>;
+  readonly availableNow?: () => Promise<boolean>;
   readonly cachedSnapshot: () => QueueSnapshot | null;
   readonly subscribe: (listener: (queue: QueueSnapshot) => void) => () => void;
   readonly snapshot: () => Promise<QueueSnapshot>;
@@ -168,7 +168,7 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
   private readonly pendingMoves = new Map<string, string>();
   private syncChain: Promise<void> = Promise.resolve();
   private queue: QueueSnapshot | null = null;
-  private serviceUp = false;
+  private eventsConnected = false;
   private launcherConnected = false;
   private started = false;
   private stopped = false;
@@ -185,23 +185,22 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
     this.launchTimeoutMs = options.launchTimeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS;
   }
 
-  available(): boolean { return this.serviceUp; }
+  available(): boolean { return this.eventsConnected; }
 
   async availableNow(): Promise<boolean> {
+    if (this.eventsConnected) return true;
     try {
       const response = await this.fetchService("/api/queue", { method: "GET", signal: AbortSignal.timeout(1_000) });
-      if (!response.ok) { this.serviceUp = false; return false; }
+      if (!response.ok) return false;
       const snapshot = queueSnapshot(await response.json().catch(() => null));
       if (snapshot) this.updateSnapshot(snapshot);
-      this.serviceUp = true;
       return true;
     } catch {
-      this.serviceUp = false;
       return false;
     }
   }
 
-  cachedSnapshot(): QueueSnapshot | null { return this.queue; }
+  cachedSnapshot(): QueueSnapshot | null { return this.eventsConnected ? this.queue : null; }
 
   subscribe(listener: (queue: QueueSnapshot) => void): () => void {
     this.listeners.add(listener);
@@ -211,12 +210,10 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
   async snapshot(): Promise<QueueSnapshot> {
     const response = await this.fetchService("/api/queue", { method: "GET" });
     if (!response.ok) {
-      this.serviceUp = false;
       throw new Error(`agent queue returned ${response.status}`);
     }
     const snapshot = queueSnapshot(await response.json().catch(() => null));
     if (!snapshot) throw new Error("agent queue returned an invalid snapshot");
-    this.serviceUp = true;
     this.updateSnapshot(snapshot);
     return snapshot;
   }
@@ -227,6 +224,16 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
     void this.consume("/api/queue/events", (event) => {
       const snapshot = queueSnapshot(parseJson(event.data));
       if (event.event === "queue" && snapshot) this.updateSnapshot(snapshot);
+    }, {
+      onConnect: () => {
+        this.eventsConnected = true;
+      },
+      onDisconnect: () => {
+        this.eventsConnected = false;
+        this.queue = null;
+        this.activeQueuePanes.clear();
+        this.lastSentStatus.clear();
+      },
     });
     void this.consume("/api/queue/launcher", (event) => {
       if (event.event !== "launch") return;
@@ -251,8 +258,10 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
     this.controllers.clear();
     for (const cancel of this.launchCancels) cancel();
     this.launchCancels.clear();
-    this.serviceUp = false;
+    this.eventsConnected = false;
     this.launcherConnected = false;
+    this.queue = null;
+    this.activeQueuePanes.clear();
     this.lastSentStatus.clear();
   }
 
@@ -311,11 +320,12 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
         signal: request.signal,
         ...(body === undefined ? {} : { body }),
       });
-      if (response.ok || response.status < 500) this.serviceUp = true;
-      else this.serviceUp = false;
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers: responseHeaders(response) });
     } catch {
-      this.serviceUp = false;
+      if (!request.signal.aborted) {
+        this.eventsConnected = false;
+        this.queue = null;
+      }
       return jsonResponse({ error: { code: "queue_unavailable", message: "Agent queue service is unavailable" } }, 502, { "cache-control": "no-store" });
     }
   }
@@ -350,14 +360,11 @@ export class AgentQueueBridge implements AgentQueueBridgeLike {
       try {
         const response = await this.fetchService(path, { method: "GET", headers: { accept: "text/event-stream" }, signal: controller.signal });
         if (!response.ok || response.body === null) throw new Error(`agent queue stream returned ${response.status}`);
-        this.serviceUp = true;
         hooks?.onConnect?.();
         delay = this.reconnectMs;
         for await (const event of sseEvents(response.body)) if (!this.stopped) onEvent(event);
-        this.serviceUp = false;
         hooks?.onDisconnect?.();
       } catch {
-        this.serviceUp = false;
         hooks?.onDisconnect?.();
       } finally {
         this.controllers.delete(controller);

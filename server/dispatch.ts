@@ -946,8 +946,8 @@ export async function handleRequest(request: Request, ctx: ServerContext): Promi
     // this PC's own window, and the port it reaches this server on: where the page may sign in to the account through
     // the loopback redirect, an app's own sign-in (src/lib/account/ownWindow.ts); any other window signs in with a code
     const own_window = ownWindow && ctx.port !== undefined ? { port: ctx.port } : undefined;
-    // The standalone queue is advertised only after its bridge has answered, so a down service hides the UI again.
-    const queueAvailable = access.level === "full" && agentQueue !== null && await agentQueue.availableNow();
+    // The standalone queue is advertised from its events stream's connection state, never via a GET that can wait on hc.
+    const queueAvailable = access.level === "full" && agentQueue !== null && agentQueue.available();
     const agent_queue = queueAvailable && access.level === "full" ? { agent_queue: true as const } : {};
     if (url.searchParams.get("scope") === "bridge") return jsonResponse({ ok: true, auth, bridge_protocol: BRIDGE_PROTOCOL, ...relay, ...(own_window ? { own_window } : {}), ...(security ? { security } : {}), web_ui: { boot_id: bootId }, runtime: runtime(), ...(options.launchAccepted ? { accepted: options.launchAccepted() } : {}), ...(herdr_runtime ? { herdr_runtime } : {}), ...agent_queue }, 200, securityHeaders);
     const herdr_core = owner ? options.herdrCoreFacts?.() : undefined;
