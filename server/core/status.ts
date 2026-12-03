@@ -111,6 +111,9 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     observeHookAgent?: (paneId: string, kind: string | null) => void;
     /** runs each tick of the card reads (CARD_READ_MS) and returns how to stop them; tests tick by hand */
     cardTimer?: (tick: () => Promise<void>) => () => void;
+    onQueuePaneStatus?: (paneId: string, status: AgentStatus, agent: string | null, failedRest?: boolean) => void;
+    onQueuePaneGone?: (paneId: string, reason: string) => void;
+    onQueuePaneMoved?: (from: string, to: string) => void;
   };
   devices: DeviceStore;
   preferences: PreferenceStore;
@@ -1006,7 +1009,9 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     } else waits.forget(paneId);
     const tell = (): void => {
       broadcastAll(paneStatus(paneId, status, { ...(tracker !== null ? { background_tasks: tracker.countOf(paneId) } : {}), ...(time ? { core_status_time: time } : {}) }));
-      alert(paneId, alertStatus(status, waitingOn(paneId)));
+      const effective = alertStatus(status, waitingOn(paneId));
+      options.onQueuePaneStatus?.(paneId, effective, agent, failedRest);
+      alert(paneId, effective);
       notifyToldFailure(paneId);
     };
     if (agent === "codex" && status === "done" && !omo.runs(paneId) && !gjc.runs(paneId) && (codexTurns.get(paneId) ?? 0) > 0) {
@@ -1382,6 +1387,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       paneGone(paneId);
       forgetBuiltInBrowserToken(paneId);
       options.paneVacated?.(paneId);
+      options.onQueuePaneGone?.(paneId, "Terminal ended");
       broadcastAll({ type: "pane-exited", pane_id: paneId });
       push.onEnded(paneId).catch(logPushError);
     },
@@ -1390,6 +1396,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       forgetBuiltInBrowserToken(paneId);
       options.paneVacated?.(paneId);
       push.closed(paneId);
+      options.onQueuePaneGone?.(paneId, "Terminal closed");
     },
     onHolderLost: () => {
       // one lost holder is told once per terminal it held, in one burst: the PC hears of it once
@@ -1421,6 +1428,7 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       if (claudeRested.has(from)) { claudeRested.set(to, claudeRested.get(from)!); claudeRested.delete(from); }
       try { options.seenMoved?.(from, to, renumber); }
       catch (error) { console.warn(`seen: could not carry the reads of ${from} to ${to}:`, error); }
+      options.onQueuePaneMoved?.(from, to);
       broadcastAll({ type: "pane-moved", from, to });
       // A provider's work is not a tracked agent resuming, nor does it answer a card managed here.
       const ownsQuestion = omo.tracks(from) || gjc.tracks(from) || letta.tracks(from) || cards.waiting(from);
