@@ -355,7 +355,7 @@ function changePreferences(raw: unknown): Response {
   return json(preferences, 200, { "cache-control": "no-store" });
 }
 
-// ---- per-project agent task queue (server/agent-queue-store.ts & server/agent-queue-routes.ts) ----
+// ---- per-project agent task queue service transport ----
 
 let demoQueueSettings: QueueSettings = { ...DEFAULT_QUEUE_SETTINGS };
 let demoQueueLastLaunchAt: string | null = ago(1);

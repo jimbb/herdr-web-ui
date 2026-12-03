@@ -7,7 +7,7 @@
  * level, turn on Claude Code's Ultracode, and start on a first prompt (#774, #1311, #2232), each only where the agent's
  * own CLI reference documents the flag or argument (launchCapabilities); nothing is guessed for the rest. The bridge
  * checks them again by the same rules (shared/launch-rules.ts). Shared by the page (src/lib/agentLaunchMode.ts) and
- * the server's agent queue (server/agent-queue.ts), so a queued task starts as the dialog would start it.
+ * the server's agent-queue bridge, so a queued task starts as the dialog would start it.
  */
 import { hasNoControlCharacters, CLAUDE_EFFORTS, CLAUDE_ULTRACODE_SETTINGS, CODEX_EFFORTS, DSH_EFFORTS, MODEL_NAME } from "./launch-rules.ts";
 import type { SharedPreferences } from "./preferences.ts";

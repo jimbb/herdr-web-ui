@@ -13,7 +13,7 @@ export interface MachineEventDocument {
   preferences?: { get(): SharedPreferences; subscribe(listener: (preferences: SharedPreferences) => void): () => void };
   herdrSidebar?: { get(): AgentRowTokens | null; subscribe(listener: (agents: AgentRowTokens | null) => void): () => void };
   seen?: { list(): SeenFinish[]; subscribe(listener: (finish: SeenFinish) => void): () => void };
-  agentQueue?: { cachedSnapshot(): QueueSnapshot; subscribe(listener: (queue: QueueSnapshot) => void): () => void };
+  agentQueue?: { cachedSnapshot(): QueueSnapshot | null; subscribe(listener: (queue: QueueSnapshot) => void): () => void };
   /** Filtered for the authenticated device and browser at the transport's admission boundary. */
   pairings?: { subscribe(listener: (event: DevicePairedEvent | DevicePairedSeenEvent | DeviceRemovedEvent | RelayPairingsEvent | RemotePairingsEvent | PendingRedemptionsEvent) => void): () => void };
   /**
@@ -77,7 +77,8 @@ export function subscribeMachineEvents({ manager, preferences, herdrSidebar, see
     }
     if (agentQueue) {
       stops.push(agentQueue.subscribe((queue) => tell({ type: "agent-queue", queue })));
-      tell({ type: "agent-queue", queue: agentQueue.cachedSnapshot() });
+      const initial = agentQueue.cachedSnapshot();
+      if (initial !== null) tell({ type: "agent-queue", queue: initial });
     }
     if (pairings) stops.push(pairings.subscribe(tell));
     return stop;

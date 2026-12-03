@@ -589,7 +589,7 @@ export interface RemotePairingsEvent { type: "remote-pairings"; pairings: Remote
  * `own_window`: this request came from this PC's own window (its screen, loopback and not forwarded), with the port this
  * server listens on; absent for every other window and from older servers.
  */
-export interface BridgeHealth { ok: true; auth: HealthAuth; bridge_protocol: number; own_window?: { port: number }; security?: SecuritySummary; web_ui?: { boot_id: string }; runtime?: RuntimeName; accepted?: boolean; /** a driving owner only, as on the whole answer */ herdr_runtime?: HerdrRuntimeFacts; /** true when this server runs the local herdr-core agent task queue */ agent_queue?: boolean }
+export interface BridgeHealth { ok: true; auth: HealthAuth; bridge_protocol: number; own_window?: { port: number }; security?: SecuritySummary; web_ui?: { boot_id: string }; runtime?: RuntimeName; accepted?: boolean; /** a driving owner only, as on the whole answer */ herdr_runtime?: HerdrRuntimeFacts; /** true while the standalone agent-queue service answers through this bridge */ agent_queue?: boolean }
 export interface BridgeIdentity {
   /** Only on an authenticated /api/bridge?discover=herdr request. */
   found_herdr_sessions?: FoundHerdrSession[];

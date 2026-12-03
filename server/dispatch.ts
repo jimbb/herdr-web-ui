@@ -102,9 +102,8 @@ import { MachineRelay, type RelayReceiptIds } from "./machine-relay.ts";
 import { RECEIPT_RESUME_ID } from "../shared/receipt-resume.ts";
 import { sameOrigin } from "./machine-security.ts";
 import { handlePluginRequest } from "./plugin-routes.ts";
-import { handleAgentQueueRequest } from "./agent-queue-routes.ts";
+import { handleAgentQueueRequest, type AgentQueueBridgeLike } from "./agent-queue-bridge.ts";
 import type { createServer } from "./index.ts";
-import type { AgentQueueService } from "./agent-queue.ts";
 import type { TailnetIdentity } from "./tailscale.ts";
 import type { CLIProxyRoutes } from "./cliproxy-routes.ts";
 import type { UsageLoginService } from "./usage-login.ts";
@@ -119,7 +118,7 @@ import { LiveProxy, liveTarget } from "./browser-host/live-proxy.ts";
 type PortalStartup = { ok: true } | { ok: false; error: unknown };
 
 export interface RequestServices {
-  readonly agentQueue: AgentQueueService | null;
+  readonly agentQueue: AgentQueueBridgeLike | null;
   readonly runtimeMove: MoveService | null;
   readonly relay: RelayService;
   readonly relayReceiptIds: RelayReceiptIds;
@@ -947,8 +946,9 @@ export async function handleRequest(request: Request, ctx: ServerContext): Promi
     // this PC's own window, and the port it reaches this server on: where the page may sign in to the account through
     // the loopback redirect, an app's own sign-in (src/lib/account/ownWindow.ts); any other window signs in with a code
     const own_window = ownWindow && ctx.port !== undefined ? { port: ctx.port } : undefined;
-    // the local herdr-core agent queue runs here: a page that got in turns its Agent Queue on by this (server/agent-queue.ts)
-    const agent_queue = agentQueue !== null && access.level === "full" ? { agent_queue: true as const } : {};
+    // The standalone queue is advertised only after its bridge has answered, so a down service hides the UI again.
+    const queueAvailable = access.level === "full" && agentQueue !== null && await agentQueue.availableNow();
+    const agent_queue = queueAvailable && access.level === "full" ? { agent_queue: true as const } : {};
     if (url.searchParams.get("scope") === "bridge") return jsonResponse({ ok: true, auth, bridge_protocol: BRIDGE_PROTOCOL, ...relay, ...(own_window ? { own_window } : {}), ...(security ? { security } : {}), web_ui: { boot_id: bootId }, runtime: runtime(), ...(options.launchAccepted ? { accepted: options.launchAccepted() } : {}), ...(herdr_runtime ? { herdr_runtime } : {}), ...agent_queue }, 200, securityHeaders);
     const herdr_core = owner ? options.herdrCoreFacts?.() : undefined;
     try {
@@ -1276,11 +1276,7 @@ export async function handleRequest(request: Request, ctx: ServerContext): Promi
       return jsonResponse({ ok: true, child_id: child.id, ...receipt });
     } catch { return badRequest("hold_changed", "The keeper could not confirm that operation."); }
   }
-  const promptOptions = (): PromptRequestOptions => ({ serialize, codexHome: options.codexHome, claudeTranscript: (paneId) => claudeAgents.sessionOf(paneId)?.path ?? null, readOnly, openCodeStateDir: options.openCodeStateDir, openCodeState, approvals, ...(acp ? { acp } : {}), ...(ownerAccess(access) && access.level === "full" ? { answeredBy: access.device?.id ?? access.via } : {}), onAnswering: (paneId: string) => {
-    const counted = options.telemetry?.answering(paneId);
-    // an answered card frees a queue task's prompt that waited behind it, and the task no longer needs you
-    return (way) => { counted?.(way); if (way !== null) agentQueue?.onPanePromptAnswered(paneId); };
-  } });
+  const promptOptions = (): PromptRequestOptions => ({ serialize, codexHome: options.codexHome, claudeTranscript: (paneId) => claudeAgents.sessionOf(paneId)?.path ?? null, readOnly, openCodeStateDir: options.openCodeStateDir, openCodeState, approvals, ...(acp ? { acp } : {}), ...(ownerAccess(access) && access.level === "full" ? { answeredBy: access.device?.id ?? access.via } : {}), ...(options.telemetry ? { onAnswering: (paneId: string) => options.telemetry!.answering(paneId) } : {}) });
   const modelResponse = await handlePaneModelRequest(request, url, pathname, { control: (paneId) => paneModelControl(paneId, acp,
     (id, label, card) => confirmClaudeModelSwitch({ paneId: id, label, card, signal: request.signal }, promptOptions())), readOnly,
     inTerminal: (paneId) => acp?.forPane(paneId) ? Promise.resolve(null) : terminalModelReason(paneId) });

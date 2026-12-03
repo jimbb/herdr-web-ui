@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { launchSpecFromPreferences } from "./agent-launch.ts";
 
-// A queued task (server/agent-queue.ts) starts as the New workspace dialog would start it with nothing changed.
+// A queued task starts as the New workspace dialog would start it with nothing changed.
 describe("a queued task's launch from the shared settings", () => {
   it("takes each agent's permission choice and model, as the dialog does", () => {
     const settings = {

@@ -113,9 +113,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     observeHookAgent?: (paneId: string, kind: string | null) => void;
     /** runs each tick of the card reads (CARD_READ_MS) and returns how to stop them; tests tick by hand */
     cardTimer?: (tick: () => Promise<void>) => () => void;
-    onQueuePaneStatus?: (paneId: string, status: AgentStatus, agent: string | null, failedRest?: boolean) => void;
-    onQueuePaneGone?: (paneId: string, reason: string) => void;
-    onQueuePaneMoved?: (from: string, to: string) => void;
   };
   devices: DeviceStore;
   preferences: PreferenceStore;
@@ -773,7 +770,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     broadcastAll(paneStatus(paneId, status, { background_tasks: background }));
     if (turn || waits.waiting(paneId) !== held) {
       const effective = alertStatus(status, waits.waiting(paneId));
-      options.onQueuePaneStatus?.(paneId, effective, "omo", turn && rest === "failed" && status === "idle");
       alert(paneId, effective);
     }
     if (turn && rest === "failed" && status === "idle") push.onFailed(paneId).catch(logPushError);
@@ -805,7 +801,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     broadcastAll(paneStatus(paneId, status, agent === "gjc" ? { background_tasks: background } : {}));
     if (turn || gjcWaiting(paneId) !== held) {
       const effective = agent === "gjc" ? alertStatus(status, waitingOn(paneId)) : status;
-      options.onQueuePaneStatus?.(paneId, effective, agent, turn && rest === "failed" && status === "idle");
       alert(paneId, effective);
     }
     if (turn && rest === "failed" && status === "idle") push.onFailed(paneId).catch(logPushError);
@@ -841,7 +836,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     broadcastAll(paneStatus(paneId, status, { background_tasks: gjc.tracks(paneId) ? gjc.backgroundOf(paneId) : running }));
     if (changed) {
       const effective = alertStatus(status, waits.waiting(paneId));
-      options.onQueuePaneStatus?.(paneId, effective, agentNow.get(paneId) ?? null);
       alert(paneId, effective);
       claudeFailHeldEnds(paneId);
     }
@@ -857,8 +851,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       retellChildParents(childHold.status(paneId, status, statusNow(), waits.waiting(paneId) || gjcWaiting(paneId)));
       broadcastAll(paneStatus(paneId, status));
       const effective = alertStatus(status, waitingOn(paneId));
-      // a wait's end is the turn's finish for the agent queue too (server/agent-queue.ts)
-      options.onQueuePaneStatus?.(paneId, effective, agentNow.get(paneId) ?? null);
       alert(paneId, effective);
       claudeFailHeldEnds(paneId);
     }
@@ -1038,7 +1030,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     const tell = (): void => {
       broadcastAll(paneStatus(paneId, status, { ...(tracker !== null ? { background_tasks: tracker.countOf(paneId) } : {}), ...(time ? { core_status_time: time } : {}) }));
       const effective = alertStatus(status, waitingOn(paneId));
-      options.onQueuePaneStatus?.(paneId, effective, agent, failedRest);
       alert(paneId, effective);
       notifyToldFailure(paneId);
     };
@@ -1066,7 +1057,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       if (status === undefined) continue;
       broadcastAll(paneStatus(parentId, status));
       const effective = alertStatus(status, waitingOn(parentId));
-      options.onQueuePaneStatus?.(parentId, effective, agentNow.get(parentId) ?? lastPanes?.get(parentId)?.agent ?? null);
       alert(parentId, effective);
     }
   }
@@ -1280,7 +1270,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       pending.status(paneId, queueStatus(paneId, status)); drainPending(paneId);
       waits.status(paneId, status);
       broadcastAll(paneStatus(paneId, status));
-      options.onQueuePaneStatus?.(paneId, status, "codex", false);
       alert(paneId, status);
       return;
     }
@@ -1294,7 +1283,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
     pending.status(paneId, queueStatus(paneId, status)); drainPending(paneId);
     waits.status(paneId, status);
     broadcastAll(paneStatus(paneId, status));
-    options.onQueuePaneStatus?.(paneId, status, "codex", true);
     alert(paneId, status);
     if (toldFailures.has(paneId)) notifyToldFailure(paneId);
     else push.onFailed(paneId).catch(logPushError);
@@ -1409,7 +1397,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
         // the tracker's remembered working is what its events already told the queue, and no reading of a new turn
         if (read || status !== "working") pending.baseline(pane.pane_id, queueStatus(pane.pane_id, status), askedAt);
         drainPending(pane.pane_id);
-        options.onQueuePaneStatus?.(pane.pane_id, alertStatus(status, waitingOn(pane.pane_id)), pane.agent ?? null);
       }
       // a known parent whose hold the snapshot changed (a working child it lists): told as a status of its own
       retellChildParents(holdChanged, projected);
@@ -1433,7 +1420,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       for (const pane of panes) {
         if (!newer.has(pane.pane_id)) pending.baseline(pane.pane_id, queueStatus(pane.pane_id, settled(pane)), askedAt);
         drainPending(pane.pane_id);
-        options.onQueuePaneStatus?.(pane.pane_id, alertStatus(settled(pane), waitingOn(pane.pane_id)), pane.agent ?? null);
       }
       for (const pane of panes) if (!newer.has(pane.pane_id) && (pane.agent === "claude" || pane.agent === "opencode" || holdsTaskTurn(pane.agent))) waits.status(pane.pane_id, settled(pane));
       push.resync(panes.map((pane) => ({ ...pane, agent_status: cards.status(pane.pane_id, alertStatus(settled(pane), waitingOn(pane.pane_id))) })), newer);
@@ -1443,7 +1429,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       paneGone(paneId);
       forgetBuiltInBrowserToken(paneId);
       options.paneVacated?.(paneId);
-      options.onQueuePaneGone?.(paneId, "Terminal ended");
       broadcastAll({ type: "pane-exited", pane_id: paneId });
       push.onEnded(paneId).catch(logPushError);
     },
@@ -1452,7 +1437,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       forgetBuiltInBrowserToken(paneId);
       options.paneVacated?.(paneId);
       push.closed(paneId);
-      options.onQueuePaneGone?.(paneId, "Terminal closed");
     },
     onHolderLost: () => {
       // one lost holder is told once per terminal it held, in one burst: the PC hears of it once
@@ -1486,7 +1470,6 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
       if (claudeRested.has(from)) { claudeRested.set(to, claudeRested.get(from)!); claudeRested.delete(from); }
       try { options.seenMoved?.(from, to, renumber); }
       catch (error) { console.warn(`seen: could not carry the reads of ${from} to ${to}:`, error); }
-      options.onQueuePaneMoved?.(from, to);
       broadcastAll({ type: "pane-moved", from, to });
       // A provider's work is not a tracked agent resuming, nor does it answer a card managed here.
       const ownsQuestion = omo.tracks(from) || gjc.tracks(from) || letta.tracks(from) || cards.waiting(from);

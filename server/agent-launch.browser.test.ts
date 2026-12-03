@@ -13,7 +13,7 @@ import { HcConnection } from "./herdr-core/connection.ts";
 import * as adapter from "./herdr-core/adapter.ts";
 import { coreDestination } from "./runtime-move-service.ts";
 import { STARTUP_MS } from "./launched-agents.ts";
-import { AgentQueueService } from "./agent-queue.ts";
+import { AgentQueueBridge } from "./agent-queue-bridge.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -57,18 +57,14 @@ describe("the built-in browser as an agent's browser tool", () => {
       let given: Parameters<typeof herdr.agentStart>[0] | undefined;
       const start = spyOn(herdr, "agentStart").mockImplementation(async (options) => { given = options; return {}; });
       const snapshot = spyOn(herdr, "sessionSnapshot").mockResolvedValue({ agents: [] } as never);
-      const dir = mkdtempSync(join(tmpdir(), "agent-queue-browser-"));
-      dirs.push(dir);
       try {
-        const queue = new AgentQueueService({
-          stateDir: dir,
+        const bridge = new AgentQueueBridge({
           getPreferences: preferences,
           openTab: async () => "p-queue",
-          getTerminals: async () => [],
-          readMemAvailableMb: () => 8192,
+          token: "test-token",
+          fetch: async () => new Response(null, { status: 204 }),
         });
-        const task = queue.createTask({ folder: "/tmp", agent: "codex", title: "Queued browser", prompt: "Open the page" }).task;
-        await queue.startNow(task.id);
+        await bridge.launchFromService({ request_id: "launch-1", task_id: "task-1", folder: "/tmp", agent: "codex", title: "Queued browser" });
         return given;
       } finally {
         start.mockRestore();
@@ -80,7 +76,7 @@ describe("the built-in browser as an agent's browser tool", () => {
     expect(on?.args?.some((arg) => arg.includes("ovis-browser"))).toBe(true);
     const off = await run(false);
     expect(off?.browserDoor).toBeUndefined();
-    expect(off?.args?.some((arg) => arg.includes("ovis-browser"))).toBe(false);
+    expect(off?.args?.some((arg) => arg.includes("ovis-browser")) ?? false).toBe(false);
   });
 
   it("gives a pane's agent Playwright MCP on the app's endpoint with its own token file, and takes the token back when the pane goes", () => {

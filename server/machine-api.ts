@@ -205,7 +205,7 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
   /** OVIS_ACCOUNT_OPENS_ALL is on here: only then does the roster carry a block to another PC's account records */
   accountOpensAll = false, source?: Pick<DeviceStore, "accountPolicyActive" | "accountError">,
   /** an account-joined device (DeviceStore.isAccountRow): its roster is accountRoster, and no PC's boot is proved for it */
-  accountRow = false, ovisPort?: number, ownWindow = false, agentQueue?: { cachedSnapshot(): QueueSnapshot; subscribe(listener: (queue: QueueSnapshot) => void): () => void }): Promise<Response> {
+  accountRow = false, ovisPort?: number, ownWindow = false, agentQueue?: { cachedSnapshot(): QueueSnapshot | null; subscribe(listener: (queue: QueueSnapshot) => void): () => void }): Promise<Response> {
   const url = new URL(request.url);
   const windowPc = WINDOW_PC_PATH.exec(url.pathname)?.[1];
   if (windowPc && !ownWindow) return windowPcOnly();

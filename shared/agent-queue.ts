@@ -6,6 +6,8 @@
 
 export type QueueTaskStatus = "queued" | "running" | "done" | "failed";
 
+export const QUEUE_CONTRACT_VERSION = 1;
+
 export const QUEUE_TASK_STATUSES: readonly QueueTaskStatus[] = ["queued", "running", "done", "failed"] as const;
 
 export const DEFAULT_QUEUE_AGENT = "claude";

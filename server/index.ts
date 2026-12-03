@@ -19,7 +19,7 @@ import { accessSync, chmodSync, constants, mkdirSync, readFileSync, rmSync, stat
 import { recordDesktopListener } from "./desktop-listener.ts";
 import { appBuild } from "./app-revision.ts";
 import { dirname, join } from "node:path";
-import type { AgentStatus, PendingMessage, SessionSnapshot } from "../shared/protocol.ts";
+import type { PendingMessage, SessionSnapshot } from "../shared/protocol.ts";
 import { DEFAULT_PORT } from "../shared/protocol.ts";
 import { isLoopbackBind, lanExposed } from "./access.ts";
 import { DeviceStore, folderTombstones, markBeforeMove, mergeAccountTombstones, readDeviceRegistry, type StoredDevice } from "./devices.ts";
@@ -120,8 +120,7 @@ import { holdCommandHistory } from "./claude-command-history.ts";
 import { holdFilePool } from "./file-pool.ts";
 import type { MachineHc } from "./herdr-core/machine-files.ts";
 import { handleRequest, type RequestServices, type ServerContext } from "./dispatch.ts";
-import { AgentQueueService } from "./agent-queue.ts";
-import { QueuePrompts } from "./herdr-core/queue-prompt.ts";
+import { AgentQueueBridge, type AgentQueueBridgeLike } from "./agent-queue-bridge.ts";
 import { catalogLocate, startSideQuestions } from "./side-question.ts";
 import { lanHttpsCertificate, lanHttpsConfig, privateLanAddresses, privateLanPeer, type LanHttpsConfig } from "./lan-https.ts";
 
@@ -286,7 +285,7 @@ export function createServer(
     sidecar?: boolean | (() => boolean);
     shellAgents?: ShellAgentLocator;
     agentDetector?: AgentDetector;
-    agentQueue?: AgentQueueService | null;
+    agentQueue?: AgentQueueBridgeLike | null;
   } = {},
 ): ServerInstance {
   // resolved once: a merge can give the old dir files of its own, after which resolving again could name the other dir
@@ -656,26 +655,14 @@ export function createServer(
   // the credential it registered as its token: that server applies its own rows, so it gets every snapshot whole.
   const shownSnapshot = <S extends SessionSnapshot>(snapshot: S): S => options.bridgeOnly ? snapshot : snapshotWithoutHiddenTokens(herdrSidebar.get(), snapshot);
   const browserSnapshot = options.profile === "machine" ? <S extends SessionSnapshot>(snapshot: S): S => machineSnapshot(shownSnapshot(snapshot)) : shownSnapshot;
-  // a queue task's first prompt is typed into its tab once its agent takes input (server/herdr-core/queue-prompt.ts)
-  const queuePrompts = options.agentQueue === undefined && capabilities().agentQueue && hcMachine() === null ? new QueuePrompts({ emptyBox: (paneId, kind) => core.inputEmpty(paneId, kind) }) : null;
-  const agentQueue = options.agentQueue !== undefined ? options.agentQueue : queuePrompts === null ? null : new AgentQueueService({
-    stateDir, getPreferences: () => preferences.get(),
-    enqueuePrompt: (paneId, text, kind, hooks, launchedPid) => queuePrompts.deliver(paneId, text, kind, hooks, launchedPid ?? null),
-    cancelPrompt: (paneId) => queuePrompts.cancel(paneId),
-    retryPrompt: (paneId, answered) => answered ? queuePrompts.answered(paneId) : queuePrompts.poke(paneId),
-    movePrompt: (from, to) => queuePrompts.moved(from, to),
-  });
+  const agentQueue = options.agentQueue !== undefined ? options.agentQueue
+    : capabilities().runtime === "herdr-core" && hcMachine() === null ? new AgentQueueBridge({ getPreferences: () => preferences.get() }) : null;
   let agentTools: AgentToolHub | null = null;
   const core = createCore({ options: { ...options, acp, codexServers, stateDir, serverBrowser, serverBrowserFeature: () => serverBrowser === null ? null : browserProgram() === null ? "server-browser-download" : "server-browser", openCodeState, orderSequence, ...(options.profile === "machine" ? { herdrFailure: machineFailure } : {}), serverId: () => ovisRelay.serverId(), seenMoved: (from, to, renumber) => { void seen.moved(LOCAL_MACHINE, from, to, renumber).catch((error) => console.warn("seen: could not carry local reads:", error)); },
     hookContextOf: (paneId, kind) => approvals.contextOf(paneId, kind),
     chatLeft: () => approvals.releaseUnwatched(),
     observeHookAgent: (paneId, kind) => approvals.observeContextAgent(paneId, kind),
     paneVacated: (paneId) => { approvals.forget(paneId); codexServers.forget(paneId); agentTools?.runs.forgetTerminal(paneId); },
-    ...(agentQueue ? {
-      onQueuePaneStatus: (paneId: string, status: AgentStatus, agent: string | null, failedRest?: boolean) => agentQueue.onPaneStatus(paneId, status, agent, failedRest),
-      onQueuePaneGone: (paneId: string, reason: string) => agentQueue.onPaneGone(paneId, reason),
-      onQueuePaneMoved: (from: string, to: string) => agentQueue.onPaneMoved(from, to),
-    } : {}),
   }, devices, preferences, usage, usageLogin, browserSnapshot, TYPED_SETTLE_MS, KEY_SETTLE_MS, SUBMIT_DEADLINE_MS, SUBMIT_DELAY_MS, DRAFT_CLEAR_WAIT_MS, DRAFT_CLEAR_POLL_MS });
   const { machines, collector, queueFirstMessage, push } = core;
   const seen = new SeenStore(stateDir, (pc, epoch) => machines?.finishEnded(pc, epoch) ?? false);
@@ -1026,7 +1013,6 @@ export function createServer(
     },
     stop() {
       agentQueue?.stop();
-      queuePrompts?.stop();
       services.runtimeMove?.stop();
       accountMove?.stop();
       accountMailbox.stop();

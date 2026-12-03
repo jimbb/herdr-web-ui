@@ -92,13 +92,11 @@ export function hub<Owner = unknown, Lease = unknown>(path = transcript, queued?
   let cardTick: () => Promise<void> = () => Promise.resolve();
   const pending = queued ?? new PendingInputs<Owner, Lease>(() => {});
   const held: { paneId: string; code: string }[] = [];
-  /** what the agent queue is told of each pane (server/agent-queue.ts onPaneStatus) */
-  const queueStatuses: { paneId: string; status: string; agent: string | null }[] = [];
   fakeCollector();
   // put back at once: the hub takes its collector as it is built, and this module's afterEach runs only in the first file
   // that loads it
   const status = (() => { try { return createStatusHub({
-    options: { stateDir: join(root, `state${++hubs}`), opencodeDb: store, machines: false, onQueuePaneStatus: (paneId, next, agent) => { queueStatuses.push({ paneId, status: next, agent }); }, ...(herdrIdentity ? { herdrIdentity } : {}), cardTimer: (tick) => { cardTick = tick; return () => {}; }, ...(alertTiming ? { alertTiming } : {}), ...lifecycle },
+    options: { stateDir: join(root, `state${++hubs}`), opencodeDb: store, machines: false, ...(herdrIdentity ? { herdrIdentity } : {}), cardTimer: (tick) => { cardTick = tick; return () => {}; }, ...(alertTiming ? { alertTiming } : {}), ...lifecycle },
     devices: { gated: false, has: () => true, onPaired: () => {} } as never, preferences: { get: () => ({ revision: 0, settings: {}, muted_panes: [] }), subscribe: () => () => {} } as never,
     clients: new Set([client]), present, pending, drainPending: drain ?? (() => {}), holdPendingPane: (paneId, fault) => { held.push({ paneId, code: fault.code }); },
     usage: { invalidate() {} } as never, usageLogin: { ended: () => false } as never,
@@ -112,7 +110,7 @@ export function hub<Owner = unknown, Lease = unknown>(path = transcript, queued?
   const ended: string[] = [];
   stubs.push(spyOn(status.push, "onEnded").mockImplementation(async (paneId: string) => { ended.push(paneId); }));
   return {
-    alerts, paneAlerts, queueStatuses, pending, status, held, client, present,
+    alerts, paneAlerts, pending, status, held, client, present,
     sessionChanges: () => frames.filter((seen) => seen.type === "session-changed").length,
     tickCards: () => cardTick(),
     ended: () => ({ push: [...ended], frames: frames.filter((seen) => seen.type === "pane-exited").length }),
