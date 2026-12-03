@@ -237,6 +237,7 @@ export function createServer(
     usageLogin?: UsageLoginService;
     voice?: VoiceService;
     machines?: boolean;
+    agentQueue?: AgentQueueService | null;
     relayPcSocket?: (url: string) => RelaySocket;
     relayPcDirectSocket?: (url: string) => RelaySocket;
     pcUpdateTimings?: { pollMs?: number; startMs?: number; checkMs?: number; offerMs?: number };
