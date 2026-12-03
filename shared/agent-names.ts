@@ -27,6 +27,7 @@ export const AGENT_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   muse: "Muse Code",
   "dsh-tui": "DeepSeek Harness",
   hermes: "Hermes",
+  "caveman-code": "Caveman Code",
 };
 
 export function agentDisplayName(kind: string): string {
