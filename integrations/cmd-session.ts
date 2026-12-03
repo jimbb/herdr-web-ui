@@ -45,14 +45,15 @@ export function resumeLine(line: string, state: { session: string | null }): str
   return `${JSON.stringify({ ...request, params: { ...params, resume_argv: ["command-code", "--session", state.session] } })}\n`;
 }
 
-export default function (cmd: ModApi): void {
+export default function sessionMod(cmd: ModApi, report?: (id: string | null) => void): void {
   // herdr sets HERDR_ENV in its panes, herdr-core (hc) HC_TERMINAL_ID in its terminals
-  if (process.env.HERDR_ENV !== "1" && !process.env.HC_TERMINAL_ID) return;
+  if (!report && process.env.HERDR_ENV !== "1" && !process.env.HC_TERMINAL_ID) return;
   const dir = join(homedir(), ".commandcode", "ovis");
   const file = join(dir, `${process.pid}.json`);
   let published: string | null = null;
   const publish = (sessionId: unknown) => {
-    if (typeof sessionId !== "string" || sessionId === "" || sessionId === published) return;
+    if (typeof sessionId !== "string" || !/^[\w-]{1,128}$/.test(sessionId) || sessionId === published) return;
+    report?.(sessionId);
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const temporary = `${file}.${Date.now()}.tmp`;
@@ -63,9 +64,9 @@ export default function (cmd: ModApi): void {
   };
   cmd.hooks({
     onSessionStart: ({ sessionId }) => publish(sessionId),
-    onSessionEnd: ({ reason }) => {
-      if (reason !== "shutdown") return;
+    onSessionEnd: () => {
       published = null;
+      report?.(null);
       rmSync(file, { force: true });
     },
   });
@@ -73,9 +74,11 @@ export default function (cmd: ModApi): void {
 
   // ponytail: wraps every socket write in this process to reach Command Code's private reporter;
   // drop it once Command Code sends resume_argv itself
-  const resume = { session: null as string | null };
+  if (process.env.HERDR_ENV !== "1" || Object.hasOwn(Socket.prototype.write, "ovisCmdResume")) return;
+  const resume: { session: string | null } = { session: null };
   const write = Socket.prototype.write as (this: Socket, chunk: unknown, ...rest: unknown[]) => boolean;
   Socket.prototype.write = function (this: Socket, chunk: unknown, ...rest: unknown[]) {
     return write.call(this, typeof chunk === "string" ? resumeLine(chunk, resume) : chunk, ...rest);
   } as typeof Socket.prototype.write;
+  Object.defineProperty(Socket.prototype.write, "ovisCmdResume", { value: true });
 }
