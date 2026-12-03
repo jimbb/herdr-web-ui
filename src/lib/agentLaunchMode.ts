@@ -240,3 +240,5 @@ export function launchAgent(kind: string, modes: LaunchModes, choices: LaunchCho
   const args = launchArgs(kind, modes, choices);
   return args === undefined ? { kind } : { kind, args };
 }
+
+export * from "../../shared/agent-launch.ts";
