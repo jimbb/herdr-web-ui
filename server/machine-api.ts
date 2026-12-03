@@ -1,6 +1,7 @@
 import { subscribeMachineEvents } from "./machine-events.ts";
 import { wireMachine, wireMachineEvent, type WireMachine } from "../shared/compact-agents.ts";
 import { isForwardBind, LOCAL_MACHINE, type DevicePairedEvent, type DevicePairedSeenEvent, type DeviceRemovedEvent, type Machine, type MachineForwardRequest, type MachineForwardResponse, type MachineRoster, type PcInstallJob, type PcInstallRequest, type PcUpdateAll, type PcUpdateStarted, type PendingRedemptionsEvent, type RelayPairingsEvent, type RemotePairingsEvent, type SetupAction, type SetupRequest } from "../shared/machines.ts";
+import type { QueueSnapshot } from "../shared/agent-queue.ts";
 import type { AgentRowTokens } from "../shared/pane-tokens.ts";
 import type { SharedPreferences } from "../shared/preferences.ts";
 import type { PanePromptResponse, SessionSnapshot } from "../shared/protocol.ts";
@@ -204,7 +205,7 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
   /** OVIS_ACCOUNT_OPENS_ALL is on here: only then does the roster carry a block to another PC's account records */
   accountOpensAll = false, source?: Pick<DeviceStore, "accountPolicyActive" | "accountError">,
   /** an account-joined device (DeviceStore.isAccountRow): its roster is accountRoster, and no PC's boot is proved for it */
-  accountRow = false, ovisPort?: number, ownWindow = false): Promise<Response> {
+  accountRow = false, ovisPort?: number, ownWindow = false, agentQueue?: { cachedSnapshot(): QueueSnapshot; subscribe(listener: (queue: QueueSnapshot) => void): () => void }): Promise<Response> {
   const url = new URL(request.url);
   const windowPc = WINDOW_PC_PATH.exec(url.pathname)?.[1];
   if (windowPc && !ownWindow) return windowPcOnly();
@@ -344,7 +345,7 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
             if (bytes.byteLength > MACHINE_EVENTS_QUEUE_BYTES) large.push({ end: written, bytes: bytes.byteLength });
             retell();
           };
-          stop = subscribeMachineEvents({ manager, preferences, herdrSidebar, seen, pairings, ...(ownWindow ? {} : { hidden: (id: string) => manager.ownWindowDrives(id) }) },
+          stop = subscribeMachineEvents({ manager, preferences, herdrSidebar, seen, pairings, agentQueue, ...(ownWindow ? {} : { hidden: (id: string) => manager.ownWindowDrives(id) }) },
             (event) => send(`data: ${JSON.stringify(wireMachineEvent(event, url.searchParams.get("compact_agents") === "1"))}\n\n`));
           if (closed) { cleanup(); return; }
           heartbeat = machineEventsClock.heartbeat(() => send(": heartbeat\n\n"));

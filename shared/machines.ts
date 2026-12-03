@@ -1,4 +1,3 @@
-import type { QueueSnapshot } from "./agent-queue.ts";
 import type { AgentRowTokens } from "./pane-tokens.ts";
 import type { SharedPreferences } from "./preferences.ts";
 import type { HealthAuth, LogoutWarning, SecuritySummary, ServerMessage, SessionSnapshot } from "./protocol.ts";
@@ -549,14 +548,13 @@ export interface RemotePairingRequest {
 }
 
 export type MachineEvent = { type: "machines"; machines: Machine[] } | { type: "machine-message"; machine_id: string; message: ServerMessage }
+  | { type: "agent-queue"; queue: import("./agent-queue.ts").QueueSnapshot }
   /** `preferences`: what every browser of this server shares changed (shared/preferences.ts) */
   | { type: "preferences"; preferences: SharedPreferences }
   /** the `$name` tokens herdr's `[ui.sidebar.agents]` rows draw on this server's PC, for every PC's agent rows (server/herdr-sidebar.ts) */
   | { type: "herdr-sidebar"; agents: AgentRowTokens | null }
   /** finishes a browser of this server presented (shared/seen.ts): every record when the stream opens, then each change */
   | { type: "seen"; finishes: SeenFinish[] }
-  /** live per-project agent task queue snapshot */
-  | { type: "agent-queue"; queue: QueueSnapshot }
   | DevicePairedEvent
   | DevicePairedSeenEvent
   | DeviceRemovedEvent

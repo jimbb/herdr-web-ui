@@ -43,14 +43,16 @@ export interface RuntimeCapabilities {
    * (server/approvals/codex.ts). herdr starts only an agent's own command.
    */
   readonly launcher: boolean;
+  /** whether the local herdr-core runtime supports the project agent queue */
+  readonly agentQueue?: boolean;
 }
 
 export const HERDR: RuntimeCapabilities = {
-  runtime: "herdr", attach: "pty-cli", agents: "detected", foreground: "job", seen: null, pins: false, machines: false, spawner: "server", launcher: false, acpChildren: false,
+  runtime: "herdr", attach: "pty-cli", agents: "detected", foreground: "job", seen: null, pins: false, machines: false, spawner: "server", launcher: false, acpChildren: false, agentQueue: false,
 };
 
 export const HERDR_CORE: RuntimeCapabilities = {
-  runtime: "herdr-core", attach: "hc", agents: "reported", foreground: "leader", seen: "label", pins: true, machines: true, spawner: "core", launcher: true, acpChildren: true,
+  runtime: "herdr-core", attach: "hc", agents: "reported", foreground: "leader", seen: "label", pins: true, machines: true, spawner: "core", launcher: true, acpChildren: true, agentQueue: true,
 };
 
 let served: RuntimeCapabilities | null = null;
