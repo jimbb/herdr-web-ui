@@ -192,7 +192,7 @@ describe("agent queue bridge", () => {
     });
 
     bridge.start();
-    for (let attempt = 0; attempt < 20 && !sent.some((request) => new URL(request.url).pathname.endsWith("/launcher/result")); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+    await waitUntil(() => sent.some((request) => new URL(request.url).pathname.endsWith("/launcher/result")));
     bridge.stop();
     expect(launched).toEqual({ pane: "p-queue", agent: { kind: "codex", args: ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"] } });
     const result = sent.find((request) => new URL(request.url).pathname.endsWith("/launcher/result"));
