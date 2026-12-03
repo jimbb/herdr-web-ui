@@ -17,6 +17,7 @@ import { SETUP_KO } from "./i18n/setup.ko.ts";
 import { GUIDE_KO } from "./i18n/guide.ko.ts";
 import { UPDATES_KO } from "./i18n/updates.ko.ts";
 import { PALETTE_KO } from "./i18n/palette.ko.ts";
+import { QUEUE_KO } from "./i18n/queue.ko.ts";
 import { RELAY_KO } from "./i18n/relay.ko.ts";
 import { DASHBOARD_KO } from "./i18n/dashboard.ko.ts";
 import { RUNTIME_MOVE_KO } from "./i18n/runtime-move.ko.ts";
@@ -32,6 +33,10 @@ import { MEMORY_KO } from "./i18n/memory.ko.ts";
  * braces keep their English names.
  */
 const BASE: Record<string, string> = {
+  "Agent Queue": "에이전트 대기열",
+  "Close failed: {reason}": "닫기 실패: {reason}",
+  "Close pane {name}?": "{name} 패널을 닫을까요?",
+  "The pane's running processes will stop. Closing its last pane also closes the workspace.": "패널에서 실행 중인 프로세스가 종료됩니다. 마지막 패널을 닫으면 워크스페이스도 닫힙니다.",
   "Connect devices": "기기 연결",
   "PCs & devices": "PC와 기기",
   "Rename…": "이름 바꾸기…",
@@ -797,6 +802,7 @@ export const KO_PARTS: Record<string, Record<string, string>> = {
   guide: GUIDE_KO,
   updates: UPDATES_KO,
   palette: PALETTE_KO,
+  queue: QUEUE_KO,
   relay: RELAY_KO,
   dashboard: DASHBOARD_KO,
   "runtime-move": RUNTIME_MOVE_KO,

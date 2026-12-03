@@ -248,6 +248,7 @@ export const SETTINGS_JA: Record<string, string> = {
   "folder explorer open file": "フォルダ エクスプローラー ファイルを開く",
   "reload update sync": "再読み込み 更新 同期",
   "web browser localhost port site address": "ウェブ ブラウザー localhost ポート サイト アドレス",
+  "queue tasks schedule batch": "キュー タスク スケジュール バッチ 順番",
   "Record": "記録",
   "Press keys…": "キーを押してください…",
   "Record shortcut for {name}": "{name}のショートカットを記録",

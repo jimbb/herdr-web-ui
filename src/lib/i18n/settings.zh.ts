@@ -248,6 +248,7 @@ export const SETTINGS_ZH: Record<string, string> = {
   "folder explorer open file": "文件夹 资源管理器 打开文件",
   "reload update sync": "重新加载 更新 同步",
   "web browser localhost port site address": "网页 浏览器 localhost 端口 网站 地址",
+  "queue tasks schedule batch": "队列 任务 调度 批量 排队",
   "Record": "录制",
   "Press keys…": "请按键…",
   "Record shortcut for {name}": "录制 {name} 的快捷键",

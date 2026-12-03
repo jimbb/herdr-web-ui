@@ -17,6 +17,7 @@ import { SETUP_JA } from "./i18n/setup.ja.ts";
 import { GUIDE_JA } from "./i18n/guide.ja.ts";
 import { UPDATES_JA } from "./i18n/updates.ja.ts";
 import { PALETTE_JA } from "./i18n/palette.ja.ts";
+import { QUEUE_JA } from "./i18n/queue.ja.ts";
 import { RELAY_JA } from "./i18n/relay.ja.ts";
 import { DASHBOARD_JA } from "./i18n/dashboard.ja.ts";
 import { RUNTIME_MOVE_JA } from "./i18n/runtime-move.ja.ts";
@@ -34,6 +35,10 @@ import { MEMORY_JA } from "./i18n/memory.ja.ts";
  * in English. Placeholders in braces keep their English names.
  */
 const BASE: Record<string, string> = {
+  "Agent Queue": "エージェントキュー",
+  "Close failed: {reason}": "閉じられませんでした: {reason}",
+  "Close pane {name}?": "ペイン{name}を閉じますか？",
+  "The pane's running processes will stop. Closing its last pane also closes the workspace.": "ペインで実行中のプロセスが停止します。最後のペインを閉じるとワークスペースも閉じます。",
   "Connect devices": "デバイス接続",
   "PCs & devices": "PCとデバイス",
   "Rename…": "名前を変更…",
@@ -799,6 +804,7 @@ export const JA_PARTS: Record<string, Record<string, string>> = {
   guide: GUIDE_JA,
   updates: UPDATES_JA,
   palette: PALETTE_JA,
+  queue: QUEUE_JA,
   relay: RELAY_JA,
   dashboard: DASHBOARD_JA,
   "runtime-move": RUNTIME_MOVE_JA,

@@ -248,6 +248,7 @@ export const SETTINGS_KO: Record<string, string> = {
   "folder explorer open file": "폴더 탐색기 파일 열기",
   "reload update sync": "새로고침 업데이트 동기화",
   "web browser localhost port site address": "웹 브라우저 localhost 포트 사이트 주소",
+  "queue tasks schedule batch": "대기열 작업 예약 배치 일괄 큐",
   "Record": "키 입력",
   "Press keys…": "키를 누르세요…",
   "Record shortcut for {name}": "{name}의 단축키 기록",
