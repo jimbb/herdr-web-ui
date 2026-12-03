@@ -121,6 +121,7 @@ import { holdFilePool } from "./file-pool.ts";
 import type { MachineHc } from "./herdr-core/machine-files.ts";
 import { handleRequest, type RequestServices, type ServerContext } from "./dispatch.ts";
 import { AgentQueueService } from "./agent-queue.ts";
+import { QueuePrompts } from "./herdr-core/queue-prompt.ts";
 import { catalogLocate, startSideQuestions } from "./side-question.ts";
 import { lanHttpsCertificate, lanHttpsConfig, privateLanAddresses, privateLanPeer, type LanHttpsConfig } from "./lan-https.ts";
 
@@ -655,9 +656,15 @@ export function createServer(
   // the credential it registered as its token: that server applies its own rows, so it gets every snapshot whole.
   const shownSnapshot = <S extends SessionSnapshot>(snapshot: S): S => options.bridgeOnly ? snapshot : snapshotWithoutHiddenTokens(herdrSidebar.get(), snapshot);
   const browserSnapshot = options.profile === "machine" ? <S extends SessionSnapshot>(snapshot: S): S => machineSnapshot(shownSnapshot(snapshot)) : shownSnapshot;
-  const agentQueue = options.agentQueue ?? (capabilities().agentQueue && hcMachine() === null
-    ? new AgentQueueService({ stateDir, getPreferences: () => preferences.get() })
-    : null);
+  // a queue task's first prompt is typed into its tab once its agent takes input (server/herdr-core/queue-prompt.ts)
+  const queuePrompts = options.agentQueue === undefined && capabilities().agentQueue && hcMachine() === null ? new QueuePrompts() : null;
+  const agentQueue = options.agentQueue !== undefined ? options.agentQueue : queuePrompts === null ? null : new AgentQueueService({
+    stateDir, getPreferences: () => preferences.get(),
+    enqueuePrompt: (paneId, text, kind, hooks, launchedPid) => queuePrompts.deliver(paneId, text, kind, hooks, launchedPid ?? null),
+    cancelPrompt: (paneId) => queuePrompts.cancel(paneId),
+    retryPrompt: (paneId, answered) => answered ? queuePrompts.answered(paneId) : queuePrompts.poke(paneId),
+    movePrompt: (from, to) => queuePrompts.moved(from, to),
+  });
   let agentTools: AgentToolHub | null = null;
   const core = createCore({ options: { ...options, acp, codexServers, stateDir, serverBrowser, serverBrowserFeature: () => serverBrowser === null ? null : browserProgram() === null ? "server-browser-download" : "server-browser", openCodeState, orderSequence, ...(options.profile === "machine" ? { herdrFailure: machineFailure } : {}), serverId: () => ovisRelay.serverId(), seenMoved: (from, to, renumber) => { void seen.moved(LOCAL_MACHINE, from, to, renumber).catch((error) => console.warn("seen: could not carry local reads:", error)); },
     hookContextOf: (paneId, kind) => approvals.contextOf(paneId, kind),
@@ -1019,6 +1026,7 @@ export function createServer(
     },
     stop() {
       agentQueue?.stop();
+      queuePrompts?.stop();
       services.runtimeMove?.stop();
       accountMove?.stop();
       accountMailbox.stop();

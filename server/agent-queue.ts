@@ -10,7 +10,7 @@ import {
 } from "../shared/agent-queue.ts";
 import { launchSpecFromPreferences } from "../shared/agent-launch.ts";
 import type { SharedPreferences } from "../shared/preferences.ts";
-import type { AgentStatus, PendingMessage } from "../shared/protocol.ts";
+import type { AgentStatus } from "../shared/protocol.ts";
 import { agentLaunch } from "./agent-launch.ts";
 import {
   AgentQueueStore,
@@ -23,7 +23,7 @@ import {
   readProcMemAvailableMb,
 } from "./agent-queue-store.ts";
 import { launchedAgents } from "./launched-agents.ts";
-import type { QueueFirstMessageHooks } from "./pending-input.ts";
+import type { QueueFirstMessageHooks } from "./herdr-core/queue-prompt.ts";
 import {
   countCoreWorkingTerminals,
   getCoreTerminals,
@@ -49,8 +49,12 @@ export interface AgentQueueServiceOptions {
     kind: string,
     hooks: QueueFirstMessageHooks,
     launchedPid?: number | null,
-  ) => Promise<PendingMessage>;
+  ) => Promise<unknown>;
   cancelPrompt?: (paneId: string) => void;
+  /** a prompt still waiting may go now: a card on its pane was answered (`answered`), or its agent came to rest */
+  retryPrompt?: (paneId: string, answered: boolean) => void;
+  /** herdr moved a pane whose prompt still waits */
+  movePrompt?: (from: string, to: string) => void;
   forgetLaunchedAgent?: (paneId: string) => void;
   getTerminals?: () => Promise<HcTerminal[]>;
   checkAgentExited?: (terminal: HcTerminal, expectedAgent: string) => Promise<boolean>;
@@ -84,8 +88,10 @@ export class AgentQueueService {
     kind: string,
     hooks: QueueFirstMessageHooks,
     launchedPid?: number | null,
-  ) => Promise<PendingMessage>;
+  ) => Promise<unknown>;
   private readonly cancelPrompt: (paneId: string) => void;
+  private readonly retryPrompt: (paneId: string, answered: boolean) => void;
+  private readonly movePrompt: (from: string, to: string) => void;
   private readonly forgetLaunchedAgent: (paneId: string) => void;
   private readonly getTerminals: () => Promise<HcTerminal[]>;
   private readonly checkAgentExited: (terminal: HcTerminal, expectedAgent: string) => Promise<boolean>;
@@ -125,6 +131,8 @@ export class AgentQueueService {
       throw new Error("Queue prompt delivery is not configured");
     });
     this.cancelPrompt = options.cancelPrompt ?? (() => undefined);
+    this.retryPrompt = options.retryPrompt ?? (() => undefined);
+    this.movePrompt = options.movePrompt ?? (() => undefined);
     this.forgetLaunchedAgent = options.forgetLaunchedAgent ?? ((paneId) => launchedAgents.forget(paneId));
     this.getTerminals = options.getTerminals ?? (() => getCoreTerminals());
     // Tests injecting getTerminals without explicit process/screen probes default to offline-safe checks
@@ -362,6 +370,7 @@ export class AgentQueueService {
   /** Receives interactive prompt-answer notifications so dialog wait badges clear immediately. */
   onPanePromptAnswered(paneId: string): void {
     if (this.stopped) return;
+    this.retryPrompt(paneId, true);
     for (const task of this.store.getDocument().tasks) {
       if (task.status !== "running" || task.terminal !== paneId) continue;
       const entry = this.awaitingDelivery.get(task.id);
@@ -387,6 +396,7 @@ export class AgentQueueService {
         } else if (!delivery.blocked && status === "idle") {
           this.store.setTaskNeedsInput(task.id, false);
         }
+        if (status === "idle" || status === "done") this.retryPrompt(delivery.paneId, false);
         continue;
       }
 
@@ -429,6 +439,7 @@ export class AgentQueueService {
   /** Updates the recorded terminal ID if a pane is moved under a new ID. */
   onPaneMoved(from: string, to: string): void {
     if (this.stopped) return;
+    this.movePrompt(from, to);
     for (const entry of this.awaitingDelivery.values()) {
       if (entry.paneId === from) entry.paneId = to;
     }

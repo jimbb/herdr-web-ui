@@ -18,7 +18,7 @@ import {
 } from "./herdr-core/queue-helpers.ts";
 import type { HcTerminal } from "./herdr-core/snapshot.ts";
 import { subscribeMachineEvents } from "./machine-events.ts";
-import type { QueueFirstMessageHooks } from "./pending-input.ts";
+import type { QueueFirstMessageHooks } from "./herdr-core/queue-prompt.ts";
 
 const tempDirs: string[] = [];
 const EMPTY_PREFERENCES: SharedPreferences = { revision: 0, settings: {} };
