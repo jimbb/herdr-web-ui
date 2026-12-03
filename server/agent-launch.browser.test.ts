@@ -13,6 +13,7 @@ import { HcConnection } from "./herdr-core/connection.ts";
 import * as adapter from "./herdr-core/adapter.ts";
 import { coreDestination } from "./runtime-move-service.ts";
 import { STARTUP_MS } from "./launched-agents.ts";
+import { AgentQueueService } from "./agent-queue.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -49,6 +50,39 @@ function tokenOf(args: string[]): string {
 const ownerOf = (token: string) => readFileSync(token.replace(/\.token$/, ".pane"), "utf8");
 
 describe("the built-in browser as an agent's browser tool", () => {
+  it("carries the built-in browser door through a queue launch when enabled, and omits it when disabled", async () => {
+    const preferences = () => ({ revision: 0, settings: {} });
+    const run = async (enabled: boolean) => {
+      host(enabled);
+      let given: Parameters<typeof herdr.agentStart>[0] | undefined;
+      const start = spyOn(herdr, "agentStart").mockImplementation(async (options) => { given = options; return {}; });
+      const snapshot = spyOn(herdr, "sessionSnapshot").mockResolvedValue({ agents: [] } as never);
+      const dir = mkdtempSync(join(tmpdir(), "agent-queue-browser-"));
+      dirs.push(dir);
+      try {
+        const queue = new AgentQueueService({
+          stateDir: dir,
+          getPreferences: preferences,
+          openTab: async () => "p-queue",
+          getTerminals: async () => [],
+          readMemAvailableMb: () => 8192,
+        });
+        const task = queue.createTask({ folder: "/tmp", agent: "codex", title: "Queued browser", prompt: "Open the page" }).task;
+        await queue.startNow(task.id);
+        return given;
+      } finally {
+        start.mockRestore();
+        snapshot.mockRestore();
+      }
+    };
+    const on = await run(true);
+    expect(on?.browserDoor?.url).toBe(ENDPOINT);
+    expect(on?.args).toContain("--mcp-config");
+    const off = await run(false);
+    expect(off?.browserDoor).toBeUndefined();
+    expect(off?.args).not.toContain("--mcp-config");
+  });
+
   it("gives a pane's agent Playwright MCP on the app's endpoint with its own token file, and takes the token back when the pane goes", () => {
     const { dir, tokensDir } = host(true);
     const args = give("claude", ["--model", "opus"], "p7")!;
