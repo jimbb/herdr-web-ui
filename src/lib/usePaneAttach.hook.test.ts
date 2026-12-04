@@ -25,13 +25,14 @@ const BEFORE = "w1:p1";
 const AFTER = "w1:p2";
 const COLORS = {} as TerminalRefitsDeps["colors"];
 
-describe("usePaneAttach", () => {
+describe("usePaneAttach with the inbox mode's list over the pane", () => {
   let savedSocket: PropertyDescriptor | undefined;
   let page: Page;
   let client: HerdrSocket;
   let socket: FakeSocket;
   const termRef: RefObject<GhosttyTerminal | null> = { current: null };
   const paneRef: RefObject<string | null> = { current: BEFORE };
+  const coveredRef: RefObject<boolean> = { current: false };
   const releasedRef: RefObject<boolean> = { current: false };
   const cachedRef: RefObject<boolean> = { current: false };
   let presentations = 0;
@@ -67,15 +68,16 @@ describe("usePaneAttach", () => {
   const nothing = (): void => {};
   const settled = fontSettled();
   settled.settle();
-  function Probe({ paneId, mirrored = false, presented = false, cached = false }: { paneId: string; mirrored?: boolean | null; presented?: boolean; cached?: boolean }) {
+  function Probe({ paneId, covered, mirrored = false, presented = false, cached = false }: { paneId: string; covered: boolean; mirrored?: boolean | null; presented?: boolean; cached?: boolean }) {
     paneRef.current = paneId;
+    coveredRef.current = covered;
     const shared = { activeRef: ref(false), autoSelected: false, coarseRef: ref(false), findOpenRef: ref(false), fitRef: ref(null), fittedRef: ref(nothing), fixedGridRef: ref(false), followCursorRef: ref(nothing), keyboardHoldsRef: ref(() => false), observeRef: ref(false), sharedGridRef: ref(null), socketRef: ref(client), termRef, chatViewRef: ref(false), fontSettledRef: ref(settled) };
     useTerminalRefits({
-      ...shared, baseFontRef: ref(13), pinchingRef: ref(false), chatView: false, follow: false,
-      colors: COLORS, paneRef, peekRef: ref(null), shown: true, sizesPty: () => true, terminalFontFamily: "", terminalFontSize: 13,
+      ...shared, baseFontRef: ref(13), pinchingRef: ref(false), chatView: false, covered, follow: false,
+      colors: COLORS, paneRef, peekRef: ref(null), shown: true, sizesPty: () => !coveredRef.current, terminalFontFamily: "", terminalFontSize: 13,
     });
     const attach: PaneAttachDeps = {
-      ...shared, cached, watched: false, deferAttachRef: ref(() => false), draftPaneRef: ref(null), frameGateRef: ref({ reset: nothing }),
+      ...shared, cached, watched: false, coveredRef, deferAttachRef: ref(() => false), draftPaneRef: ref(null), frameGateRef: ref({ reset: nothing }),
       hyperlinksRef: ref({ reset: nothing }), hostRef: ref(null), machineId: "local", mirrored, modifyOtherKeysRef: ref(0), paneId, pending: [], presented,
       presentationRef, releaseRef: ref(nothing), releasedRef, retireOutputRef: ref(nothing), secretRef: ref(null), setDraft: nothing,
       setComposing: nothing, setEnded: nothing, setHeld: nothing, setInputError: nothing, setInputReady: nothing, setOutputError: nothing, setOutputReady: nothing,
@@ -85,22 +87,34 @@ describe("usePaneAttach", () => {
     usePaneAttach(attach);
     return null;
   }
-  const draw = async (props: { paneId: string; mirrored?: boolean | null; presented?: boolean; cached?: boolean }): Promise<void> => {
+  const draw = async (props: { paneId: string; covered: boolean; mirrored?: boolean | null; presented?: boolean; cached?: boolean }): Promise<void> => {
     await page.render(createElement(Probe, props));
   };
   const sizing = (from: number) => socket.sent.slice(from).filter((frame) => ["attach", "resize", "release-size"].includes(frame.type));
   const layOut = (): void => { termRef.current = { cols: 100, rows: 30, options: {}, reset: nothing } as unknown as GhosttyTerminal; };
 
-  it("attaches a pane that comes to the slot sizing the pty", async () => {
-    await draw({ paneId: BEFORE });
+  it("attaches a pane that comes to the slot under the list keeping the pty's size, and asks for its grid once as it is shown", async () => {
+    await draw({ paneId: BEFORE, covered: false });
+    layOut();
+    await draw({ paneId: BEFORE, covered: true });
+    const from = socket.sent.length;
+    await draw({ paneId: AFTER, covered: true });
+    expect(sizing(from)).toEqual([{ type: "attach", pane_id: AFTER, cols: 100, rows: 30, flow_control: "ack", receipt_resume_id: expect.any(String), keep_size: true, windows_fit: true }]);
+    const shown = socket.sent.length;
+    await draw({ paneId: AFTER, covered: false });
+    expect(sizing(shown)).toEqual([{ type: "resize", pane_id: AFTER, cols: 100, rows: 30 }]);
+  });
+
+  it("attaches a pane that comes to the slot with no list over it sizing the pty, as before", async () => {
+    await draw({ paneId: BEFORE, covered: false });
     layOut();
     const from = socket.sent.length;
-    await draw({ paneId: AFTER });
+    await draw({ paneId: AFTER, covered: false });
     expect(sizing(from)).toEqual([{ type: "attach", pane_id: AFTER, cols: 100, rows: 30, flow_control: "ack", receipt_resume_id: expect.any(String), windows_fit: true }]);
   });
 
   describe("how the pane is presented", () => {
-    const shown = { paneId: BEFORE, presented: true };
+    const shown = { paneId: BEFORE, covered: false, presented: true };
 
     it("is not decided again for a pane in use that only learns whether herdr can attach", async () => {
       await draw({ ...shown, mirrored: null });
@@ -122,7 +136,7 @@ describe("usePaneAttach", () => {
     });
 
     it("is decided once when the pane is presented, put in the cache or taken out, with or without that answer in the same render", async () => {
-      await draw({ paneId: BEFORE, presented: false, mirrored: null });
+      await draw({ paneId: BEFORE, covered: false, presented: false, mirrored: null });
       await draw({ ...shown, mirrored: false });
       expect(presentations).toBe(2);
       await draw({ ...shown, mirrored: false, cached: true });

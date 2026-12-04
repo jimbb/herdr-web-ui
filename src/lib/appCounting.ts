@@ -5,6 +5,8 @@ import { actionsCan, actionUse, tally, usageCounters } from "./usageCounters.ts"
 export interface AppCountingState {
   actions: Pick<AppActions, "splitPane" | "closePane" | "openFiles">;
   machineId: string;
+  inbox: { readonly shown: boolean };
+  inMode: boolean;
   tabTarget: boolean;
 }
 
@@ -14,7 +16,7 @@ export function appCounted(read: () => AppCountingState, count: (name: Telemetry
     const { actions } = state;
     const name = actionUse(action, source, { machineId: state.machineId, can: actionsCan({
       split: actions.splitPane !== null, closePane: actions.closePane !== null, files: actions.openFiles !== null,
-      tabTarget: state.tabTarget,
+      inboxShown: state.inbox.shown, inMode: state.inMode, tabTarget: state.tabTarget,
     }) });
     if (name) tally(() => count(name));
   };

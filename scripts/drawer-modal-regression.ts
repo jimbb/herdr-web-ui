@@ -107,9 +107,10 @@ try {
   assert.deepEqual([await page.locator(".app-header .context-title svg").count(), (await headTitle.locator(".context-title-text").textContent())?.trim()], [0, pcName],
     "the header over the open drawer names the PC, with no agent mark or pane name");
   assert.deepEqual(await drawer.locator(".sidebar-footer-row > button").evaluateAll((nodes) => nodes.map((node) => [node.className.split(" ").at(-1), node.getAttribute("aria-label")?.split(" \u00b7 ")[0] ?? null])),
-    [["sidebar-footer-settings", "Settings"]], "the drawer's foot holds the Settings gear");
+    [["sidebar-footer-settings", "Settings"], ["sidebar-footer-inbox", "Inbox"]], "the drawer's foot holds the gear and Inbox beside it");
+  assert.equal(await drawer.locator(".sidebar-footer-inbox .header-more-dot.is-waiting").count(), 1, "the drawer's Inbox counts the agent that waits");
   assert.deepEqual([await page.locator(".app-header .header-more-dot.is-waiting").count(), await page.locator(".app-header .header-more-button").getAttribute("aria-label")], [0, "More"],
-    "over the open drawer More hides the waiting dot");
+    "over the open drawer More neither shows nor says the count the drawer's Inbox shows");
   const namedClose = drawer.getByRole("button", { name: "Close workspace list", exact: true });
   assert.equal(await namedClose.count(), 1, "the drawer holds a named close for a screen reader");
   assert.deepEqual(await drawer.locator(".sidebar-footer > *").evaluateAll((nodes) => nodes.filter((node) => node.getClientRects().length > 0).map((node) => node.className)),
@@ -532,7 +533,7 @@ try {
   assert.equal(await drawer.getAttribute("aria-modal"), null, "the desktop sidebar is not modal");
   await context.close();
   console.log("PASS phone drawer is a modal focus-trapped surface; interior swipes wait for direction, flat-to-vertical strokes scroll, divider-started closing and slow right-half opening work");
-  console.log("PASS phone drawer is a modal focus-trapped surface, headed by the Ovis mark and the PC's name with the gear at its foot, closed by a tap outside, a swipe, Back, Escape and its named close");
+  console.log("PASS phone drawer is a modal focus-trapped surface, headed by the Ovis mark and the PC's name with Inbox beside the gear at its foot, closed by a tap outside, a swipe, Back, Escape and its named close");
 
   {
     const guarded = await appContext(browser, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
@@ -561,8 +562,13 @@ try {
     assert.equal(await page.locator("#workspace-drawer.is-open").count(), 1, `the second tap of a double tap (${Math.round(second - opened)} ms apart) on the mark's spot leaves the drawer open`);
     await toggle.tap();
     await page.locator("#workspace-drawer:not(.is-open)").waitFor({ state: "attached" });
+    assert.equal(await page.locator(".mode-inbox").count(), 0, "a tap on the mark past the double tap closes the drawer and opens no inbox");
+    await toggle.tap();
+    await page.locator("#workspace-drawer.is-open .sidebar-footer-inbox").tap();
+    await page.locator(".mode-inbox").waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("app"), "inbox", "Inbox beside the drawer's gear opens the agent inbox");
     await guarded.close();
-    console.log(`PASS a double tap on the menu button (${Math.round(second - opened)} ms apart) opens the drawer and keeps it open; the mark closes it after ${SECOND_TAP_MS} ms`);
+    console.log(`PASS a double tap on the menu button (${Math.round(second - opened)} ms apart) opens the drawer and keeps it open; the mark closes it after ${SECOND_TAP_MS} ms, and Inbox at the drawer's foot opens the inbox`);
   }
 
   {
