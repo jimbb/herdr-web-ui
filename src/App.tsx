@@ -1,5 +1,5 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bell, ChevronDown, ChevronLeft, Eye, Folder, FolderInput, Plus, CircleHelp, Ellipsis, FolderOpen, Globe, Inbox, Link, ListOrdered, Menu, MessageCircle, MessageSquare, PanelLeft, PanelsTopLeft, Search, Settings as SettingsGlyph, SquareTerminal, Target, TextSearch, X } from "lucide-react";
+import { Bell, ChevronDown, ChevronLeft, Eye, Folder, FolderInput, Forward, Plus, CircleHelp, Ellipsis, FolderOpen, Globe, Inbox, Link, ListOrdered, Menu, MessageCircle, MessageSquare, PanelLeft, PanelsTopLeft, Search, Settings as SettingsGlyph, SquareTerminal, Target, TextSearch, X } from "lucide-react";
 
 import type { HerdrPane, PaneDirection } from "../shared/protocol.ts";
 import { authenticate, createTab, declinePendingKey, movePaneBeside, moveTabToWorkspace, paneSessionKey, shareSeen, swapPaneWith } from "./lib/api.ts";
@@ -185,7 +185,7 @@ import { useInbox, useInboxShell, wayInOpensThread } from "./lib/useInbox.ts";
 import { inboxOrder } from "./lib/agentInbox.ts";
 import { layoutCells } from "./lib/layoutMap.ts";
 import { pageStartsInInbox, useInboxMode } from "./lib/inboxMode.ts";
-import { buildModeMoreItems, buildModeThreadItems, useInboxThreadClose } from "./lib/inboxThreadClose.ts";
+import { buildModeMoreItems, buildModeThreadItems, canContinueInboxThread, useInboxThreadClose } from "./lib/inboxThreadClose.ts";
 import { useInboxThreadMoveMenu } from "./lib/inboxThreadMove.ts";
 import { InboxList } from "./components/InboxList.tsx";
 import { InboxConnecting, InboxUnchosen, threadDisplayName, ThreadTitle, ThreadTop } from "./components/InboxMode.tsx";
@@ -988,11 +988,32 @@ export function App() {
     snapshot,
     pane: selectedPane,
   }, selectedMachineId);
+  const inboxContinueAgent = selectedPane?.agent ?? snapshot?.agents.find((entry) => entry.pane_id === selectedPane?.pane_id)?.agent ?? null;
+  const inboxContinueOffered = canContinueInboxThread({
+    inMode,
+    inboxShown: inbox.shown,
+    guideShown,
+    watching: viewOnly(selectedMachineId),
+    machineConnected: selectedMachine?.state === "connected",
+    offers: continuesByMachine.get(selectedMachineId),
+    agent: inboxContinueAgent,
+  });
   const modeThreadItems: RowMenuItem[] = buildModeThreadItems([
     ...(inboxWide ? [] : fromMore("next-waiting")), ...fromMore("find-group"), ...fromMore("find"),
     ...(foldFind ? [] : paneMoreItems.filter((item) => item.id === "search-conversation")),
     ...fromMore("files"), ...fromMore("copy-link"),
     ...paneMoreItems.filter((item) => item.id === "mirror-width" || item.id === "recover-unsent"),
+    ...(inboxContinueOffered && selectedPane && inboxContinueAgent ? [{
+      id: "continue-in",
+      label: t("Continue in…"),
+      icon: Forward,
+      run: () => setContinueInTarget({
+        machineId: selectedMachineId,
+        workspaceId: selectedPane.workspace_id,
+        paneId: selectedPane.pane_id,
+        session: { agent: inboxContinueAgent, title: displayPaneTitle(selectedPane) || inboxContinueAgent, cwd: selectedPane.cwd ?? null },
+      }),
+    }] : []),
     ...(inboxMoveDestinations.length > 0 && more && selectedPane ? [{
       id: "move-workspace",
       label: t("Move to workspace"),
@@ -1074,7 +1095,7 @@ export function App() {
       current={column && !inbox.shown && selectedPaneId !== null ? sidebarPinKey(selectedMachineId, selectedPaneId) : null}
       onOpen={openThread}
       queue={queueSnapshot === null ? undefined : { snapshot: queueSnapshot, onOpen: setQueueOpen, onChange: setQueueSnapshot }}
-      onNew={openNewOn} onNewTab={(machineId, workspaceId) => actions.openNewTab({ machineId, workspaceId })} onClosed={handleInboxClosed} questionReads={inbox.questionReads} summaryReads={inbox.summaryReads}
+      onNew={openNewOn} onNewTab={(machineId, workspaceId) => actions.openNewTab({ machineId, workspaceId })} onClosed={handleInboxClosed} continuesByMachine={continuesByMachine} onContinueIn={setContinueInTarget} questionReads={inbox.questionReads} summaryReads={inbox.summaryReads}
       more={column ? undefined : { label: moreBase, expanded: more !== null && moreOnList, popup: isSheetWidth ? "dialog" : "menu", onPress: toggleMore }}
       note={column ? undefined : <HeaderNote note={listNote} />} connection={!column && listNote === null ? rosterConnection : null} failure={listError === null ? null : { error: listError, retry: load }} />
   );
@@ -1652,7 +1673,8 @@ export function App() {
           const machineId = continueInTarget.machineId;
           setContinueInTarget(null);
           actions.agentStarted(machineId, paneId);
-          selectTarget(machineId, paneId);
+          if (inMode) openThread(machineId, paneId);
+          else selectTarget(machineId, paneId);
           void load();
         }}
       /></MachineContext.Provider>}

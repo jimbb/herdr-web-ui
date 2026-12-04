@@ -1,10 +1,11 @@
 import { tally, usageCounters } from "../lib/usageCounters.ts";
 import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
-import { Ellipsis, FolderOpen, ListFilter, ListOrdered, Monitor, Plus, Search, Terminal, TriangleAlert, X } from "lucide-react";
+import { Ellipsis, FolderOpen, Forward, ListFilter, ListOrdered, Monitor, Plus, Search, Terminal, TriangleAlert, X } from "lucide-react";
 
 import type { QueueSnapshot } from "../../shared/agent-queue.ts";
+import { canContinueAgent, filterContinueTargets } from "../../shared/continues.ts";
 import { LOCAL_MACHINE, type Machine } from "../../shared/machines.ts";
-import type { AgentStatus } from "../../shared/protocol.ts";
+import type { AgentsResponse, AgentStatus } from "../../shared/protocol.ts";
 import { INBOX_FILTERS, inboxEmpty, inboxFiltered, inboxHeldEntries, inboxKey, inboxNesting, inboxQueue, inboxQueueSearched, inboxRoster, inboxSearched, inboxSections, inboxSinceAt, inboxStatus, inboxWords, plainWords, type InboxFilter } from "../lib/agentInbox.ts";
 import { inboxQueueState } from "../lib/agentQueue.ts";
 import { closePane as closeMachinePane, routeMissing } from "../lib/api.ts";
@@ -34,6 +35,7 @@ import { shownTabLabels, subscribeTabLabels } from "../lib/tabLabels.ts";
 import { AgentMark } from "./AgentMark.tsx";
 import { agentRowTitle, blockedNote, inboxRowTopic, stateAge } from "./AgentSidebar.tsx";
 import { InboxQueueRow } from "./InboxQueueRow.tsx";
+import type { ContinueInTarget } from "./ContinueInDialog.tsx";
 import { MachineHeader, useMachineFold } from "./MachineHeader.tsx";
 import { machineDotState, STATE_WORD } from "./MachineSidebar.tsx";
 import { PaneCloseConfirm } from "./PaneCloseConfirm.tsx";
@@ -67,6 +69,8 @@ export interface InboxListProps {
   onNew(machineId: string): void;
   onNewTab?(machineId: string, workspaceId: string): void;
   onClosed?(machineId: string, paneId: string): void;
+  continuesByMachine?: ReadonlyMap<string, AgentsResponse>;
+  onContinueIn?(target: ContinueInTarget): void;
   questionReads: QuestionReads;
   summaryReads: SummaryReads;
   more?: InboxMore;
@@ -99,7 +103,7 @@ export function InboxAvatar({ mark }: { mark: string | null }) {
  * The inbox mode's list: every shown PC's agents, the ones that need the reader first, each a row of two lines.
  * Agent rows open chat; queue rows open the task in Agent Queue.
  */
-export function InboxList({ ref, machines, activity, watching, wide, filter, onFilter, query, onQuery, scroll, focus, current = null, onOpen, queue, onNew, onNewTab, onClosed, questionReads, summaryReads, more, note, connection = null, failure = null }: InboxListProps) {
+export function InboxList({ ref, machines, activity, watching, wide, filter, onFilter, query, onQuery, scroll, focus, current = null, onOpen, queue, onNew, onNewTab, onClosed, continuesByMachine, onContinueIn, questionReads, summaryReads, more, note, connection = null, failure = null }: InboxListProps) {
   const t = useT();
   const pressPane = useContext(PanePressContext);
   const paneLocked = usePaneLockChecker();
@@ -265,6 +269,7 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
 
   const [pcMenu, setPcMenu] = useState<HTMLElement | null>(null);
   const [filterMenu, setFilterMenu] = useState<HTMLElement | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ key: string; anchor: HTMLElement } | null>(null);
   const [searchAsked, setSearchAsked] = useState(false);
   const searchOpen = !wide || searchAsked || query !== "";
   useLayoutEffect(() => { if (wide && searchAsked) search.current?.focus(); }, [wide, searchAsked]);
@@ -290,10 +295,25 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
     const state = !online ? t("Offline") : failed ? t("Turn failed") : inboxStateWord(group, t);
     const line = inboxRowLine({ online, group, words: wordsOf(row), place, failed }, t);
     return {
-      key, machine, pane, online, status, group, title, topic, line, failed, mark: paneMark(entry) ?? "", kind, state,
+      key, machine, pane, online, status, group, title, topic, place, line, failed, mark: paneMark(entry) ?? "", kind, state,
       asks: online && inboxAsks(group), since: online ? reportedSince(pane, group) ?? inboxSinceAt(group, summary, group === "blocked" ? stateSince(stamps, machine.id, pane.pane_id, pane.terminal_id, "blocked") : null) : null,
     };
   });
+  const continueTargetForRow = (row: (typeof rows)[number]): ContinueInTarget | null => {
+    if (!onContinueIn || watching || row.machine.view_only === true || !row.online || !row.kind) return null;
+    const offer = continuesByMachine?.get(row.machine.id);
+    if (!offer?.continues || !canContinueAgent(row.kind) || filterContinueTargets(offer.agents, row.kind).length === 0) return null;
+    return {
+      machineId: row.machine.id,
+      workspaceId: row.pane.workspace_id,
+      paneId: row.pane.pane_id,
+      session: { agent: row.kind, title: row.title || row.kind, cwd: row.pane.cwd ?? null },
+    };
+  };
+  const activeRowMenu = rowMenu === null ? null : rows.find((row) => row.key === rowMenu.key && continueTargetForRow(row) !== null) ?? null;
+  useLayoutEffect(() => {
+    if (rowMenu !== null && (activeRowMenu === null || !rowMenu.anchor.isConnected)) setRowMenu(null);
+  }, [rowMenu, activeRowMenu]);
   const timed = rows.some((row) => row.since !== null);
   const timedRows = rows.flatMap((row) => row.since === null ? [] : [row.key]).join("\n");
   const now = useMemo(() => Date.now(), [tick, summaries, stamps, timedRows]);
@@ -407,6 +427,8 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
     const row = rows[rowIndex]!;
     const open = wide && row.key === current;
     const closeOffered = !watching && row.online && !paneLocked(row.machine.id, row.pane.pane_id);
+    const continueOffered = continueTargetForRow(row) !== null;
+    const rowMenuOpen = rowMenu !== null && rowMenu.key === row.key;
     const words = <span className="inbox-words" dir="auto">{row.line}</span>;
     const age = row.since === null ? null : stateAge(now - row.since);
     const at = row.since === null ? null : new Date(row.since);
@@ -434,6 +456,19 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
           </span>
           {wide && stateMark(row.status, row.failed, row.state)}
         </button>
+        {continueOffered && (
+          <button type="button" className="icon-button inbox-row-menu"
+            aria-label={t("More for {title}", { title: row.title })}
+            title={t("More for {title}", { title: row.title })}
+            aria-haspopup={popup}
+            aria-expanded={rowMenuOpen}
+            onClick={(event) => {
+              const anchor = event.currentTarget;
+              setRowMenu((openMenu) => openMenu?.key === row.key ? null : { key: row.key, anchor });
+            }}>
+            <Ellipsis aria-hidden="true" />
+          </button>
+        )}
         {closeOffered && (
           <button type="button" className="icon-button inbox-close"
             aria-label={t("Close {agent}", { agent: row.title })}
@@ -564,6 +599,23 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
           id: value, label: filterWord(value), icon: ListFilter, checked: filter === value, run: () => onFilter(value),
           ...(value === "queued" ? { icon: ListOrdered } : value === "all" ? {} : { glyph: <span className="inbox-filter-mark" aria-hidden="true"><StatusBadge compact status={value} label={filterWord(value)} /></span> }),
         }))} />}
+      {activeRowMenu !== null && rowMenu !== null && (
+        <RowMenu
+          anchor={rowMenu.anchor}
+          title={activeRowMenu.title}
+          subtitle={activeRowMenu.place || undefined}
+          onClose={() => setRowMenu(null)}
+          items={[{
+            id: "continue-in",
+            label: t("Continue in…"),
+            icon: Forward,
+            run: () => {
+              const target = continueTargetForRow(activeRowMenu);
+              if (target) onContinueIn?.(target);
+            },
+          }]}
+        />
+      )}
       <PaneCloseConfirm closing={closing} onClose={cancelClosing} onConfirm={confirmClosing} />
     </section>
   );

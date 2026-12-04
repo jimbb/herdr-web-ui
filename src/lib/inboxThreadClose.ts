@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 
 import type { Machine } from "../../shared/machines.ts";
-import type { HerdrPane } from "../../shared/protocol.ts";
+import { canContinueAgent, filterContinueTargets } from "../../shared/continues.ts";
+import type { AgentsResponse, HerdrPane } from "../../shared/protocol.ts";
 import type { RowMenuItem } from "../components/RowMenu.tsx";
 import { closePane as closeMachinePane, routeMissing } from "./api.ts";
 import { useT } from "./i18n.ts";
@@ -30,6 +31,24 @@ export function canCloseInboxThread(state: ThreadCloseEligibility): boolean {
     && state.hasPane
     && state.machineConnected
     && !state.paneLocked;
+}
+
+export interface ThreadContinueEligibility {
+  inMode: boolean;
+  inboxShown: boolean;
+  guideShown: boolean;
+  watching: boolean;
+  machineConnected: boolean;
+  offers: AgentsResponse | null | undefined;
+  agent: string | null | undefined;
+}
+
+export function canContinueInboxThread(state: ThreadContinueEligibility): boolean {
+  if (!state.inMode || state.inboxShown || state.guideShown || state.watching || !state.machineConnected) {
+    return false;
+  }
+  if (!state.offers?.continues || !canContinueAgent(state.agent)) return false;
+  return filterContinueTargets(state.offers.agents, state.agent).length > 0;
 }
 
 export function buildModeThreadItems(
