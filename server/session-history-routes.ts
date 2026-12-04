@@ -335,7 +335,17 @@ export interface ContinueOptions extends StoreOptions {
 }
 
 const CONTINUE_SESSION_ID = /^[A-Za-z0-9_][A-Za-z0-9_.:+-]{0,255}$/;
+const FILE_SESSION_ID = /(?:^|[_-])([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i;
 const continueTimedOut = () => refuse(504, "continue_timed_out", "continuing took too long, so it was stopped; a tab it started is closed once its start ends");
+
+function paneAgentSessionId(
+  agent: string,
+  info: { agent?: string; kind?: string; value?: string } | null | undefined,
+): string | null {
+  if (info?.agent !== agent || typeof info.value !== "string") return null;
+  if (info.kind === "id") return CONTINUE_SESSION_ID.test(info.value) ? info.value : null;
+  return info.kind === "path" ? FILE_SESSION_ID.exec(info.value.split(/[/\\]/).at(-1) ?? "")?.[1] ?? null : null;
+}
 
 function sessionFromTranscript(transcript: NativeTranscript): { agent: string | null; id: string | null } {
   switch (transcript.source) {
@@ -443,7 +453,7 @@ async function continueIn(
   let sessionId = session?.id ?? null;
   if (sessionId === null && sourcePane !== undefined) {
     if (sourceAgent) {
-      sessionId = resumeSessionId(sourceAgent, sourcePane.agent_session);
+      sessionId = paneAgentSessionId(sourceAgent, sourcePane.agent_session);
       if (sessionId === null && sourceAgent === "codex" && sourcePane.agent_session?.kind === "path") {
         sessionId = rolloutThread(sourcePane.agent_session.value);
       }
