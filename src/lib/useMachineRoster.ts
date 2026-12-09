@@ -3,7 +3,7 @@ import type { DevicePairedEvent, DeviceRemovedEvent, Machine, MachineEvent, Pend
 import type { ServerMessage } from "../../shared/protocol.ts";
 import { useDesktopRoster } from "./account/useDesktopRoster.ts";
 import { ApiError, authenticate, fetchMachines, observePaneSessions, paneSessionEvents, paneSessionsMoving, verifySourceBoot } from "./api.ts";
-import { passingFolder, recentDirectories } from "./recent-directories.ts";
+import { openedFolders, passingFolder, recentDirectories } from "./recent-directories.ts";
 import { keepRosterFeed } from "./rosterFeed.ts";
 import { MachineSessionRegistry } from "./machineSession.ts";
 import { receiveSeen } from "./seenFinishes.ts";
@@ -111,15 +111,20 @@ export function useCloseSessionsWhenLocked(machineSessions: Pick<MachineSessionR
 }
 
 export function useRecentFolderMemory({ machines }: { machines: Machine[] }) {
+  // each PC's panes with a folder at its last snapshot; none before the first, so a page load promotes nothing
+  const seen = useRef(new Map<string, Set<string>>());
   useEffect(() => {
     for (const machine of machines) {
       if (machine.state !== "connected" || !machine.snapshot) continue;
       const linked = machine.snapshot.workspaces.filter((workspace) => workspace.worktree?.is_linked_worktree);
       const inLinked = new Set(linked.map((workspace) => workspace.workspace_id));
       const worktrees = linked.map((workspace) => workspace.worktree!.checkout_path);
-      recentDirectories.remember(machine.id, machine.snapshot.panes
-        .filter((pane) => !pane.restore_error && !inLinked.has(pane.workspace_id) && !(pane.cwd && passingFolder(pane.cwd, worktrees)))
-        .map((pane) => pane.cwd).reverse());
+      const kept = machine.snapshot.panes
+        .filter((pane) => !pane.restore_error && !inLinked.has(pane.workspace_id) && !(pane.cwd && passingFolder(pane.cwd, worktrees)));
+      recentDirectories.remember(machine.id, kept.map((pane) => pane.cwd).reverse());
+      const before = seen.current.get(machine.id);
+      if (before) recentDirectories.remember(machine.id, openedFolders(before, kept), true);
+      seen.current.set(machine.id, new Set(machine.snapshot.panes.flatMap((pane) => pane.cwd ? [pane.pane_id] : [])));
     }
   }, [machines]);
 }
