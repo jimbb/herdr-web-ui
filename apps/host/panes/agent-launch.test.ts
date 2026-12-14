@@ -9,7 +9,7 @@ import * as runtime from "../herdr-core/runtime.ts";
 import * as served from "../runtime/capabilities.ts";
 import * as shellAgent from "../agents/shell-agents.ts";
 import { dshEffortArgs } from "../agents/dsh/dsh-launch.ts";
-import { agentLaunch, readAgentAliases, useApprovalHub } from "./agent-launch.ts";
+import { agentLaunch, continueAgentLaunch, readAgentAliases, useApprovalHub } from "./agent-launch.ts";
 import { ApprovalHub, type ApprovalAdapter } from "../approvals/hub.ts";
 import { cmdApprovals } from "../approvals/cmd.ts";
 import type { CodexServers } from "../approvals/codex-servers.ts";
@@ -411,5 +411,114 @@ describe("an agent start that failed in the bridge", () => {
       expect([plain, worded]).toEqual([{ agent_started: false, error: { code: "agent_start_failed", message: "a fault of the bridge's own" } },
         { agent_started: false, error: { code: "agent_start_failed", message: view().message } }]);
     } finally { start.mockRestore(); }
+  });
+});
+
+// Continue in… types `continues resume` into a new tab's idle shell, with the target's approvals hook after `--`
+// (upstream has no harness tool door or built-in browser grant to arm, #5744, #5758)
+describe("continueAgentLaunch", () => {
+  const roots: string[] = [];
+  afterEach(() => {
+    useApprovalHub(null);
+    launchedAgents.forget(PANE);
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+  /** an approval hub whose `kind` adapter adds a hook after the agent's own arguments; its launchArgs lets a pane's
+   *  earlier launch go first (one forget per launch), so a launch that fails is a second forget */
+  const hooked = (kind: string, hook: (args: readonly string[] | undefined) => string[] = (args) => [...args ?? [], "--hook", "relay"]) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "ovis-continue-hub-")));
+    roots.push(dir);
+    const adapter: ApprovalAdapter = { kind, supports: () => true, launchArgs: (args) => hook(args), toCard: () => null, decision: () => null, toAnswer: () => "{}" };
+    const hub = new ApprovalHub(join(dir, "h"), [adapter], { relay: ["relay"] });
+    useApprovalHub(hub, async () => ({ version: "1.0.0" }));
+    return { hub, forgot: spyOn(hub, "forget") };
+  };
+  const idle = (shell: string[]) => ({ shell_pid: 100, foreground_process_group_id: 100, foreground_processes: [{ pid: 100, argv: shell }] });
+  const wrapper = (agent: string) => ({ shell_pid: 100, foreground_process_group_id: 200, foreground_processes: [{ pid: 200, name: "sh", argv: ["sh", "-m", "-c", "\"$@\"", "sh", agent] }] });
+  const base = { continuesExecutable: "/home/jimmy/.local/bin/continues", sessionId: "abc-123", cwd: "/work/project", platform: "linux" } as const;
+
+  it("runs CONTINUES_OVIS=1 continues resume in the pane's idle shell, the target's approval arguments after --", async () => {
+    const { hub } = hooked("codex");
+    const typed: string[] = [];
+    let poll = 0;
+    const paneProcesses = async () => {
+      poll += 1;
+      if (poll === 1) return idle(["/bin/zsh", "-l"]);
+      if (poll === 2) return wrapper("codex");
+      return { shell_pid: 100, foreground_process_group_id: 300, foreground_processes: [{ pid: 300, argv: ["codex"] }] };
+    };
+    try {
+      const result = await continueAgentLaunch(PANE, {
+        ...base, targetKind: "codex", continuesTarget: "codex", paneProcesses, sendText: async (_paneId, text) => { typed.push(text); },
+      });
+      expect(result).toEqual({ agent_started: true });
+      expect(poll).toBeGreaterThanOrEqual(3);
+      expect(typed).toEqual([`'/usr/bin/env' 'CONTINUES_OVIS=1' '/home/jimmy/.local/bin/continues' 'resume' 'abc-123' '--in' 'codex' '--no-tui' '--' '--hook' 'relay'\r`]);
+      expect(launchedAgents.settle(PANE, "working")).toBe("idle");
+    } finally { hub.stop(); }
+  });
+
+  it("waits past the sh -m wrapper until the pane's detected agent matches the target kind (claude-code is claude)", async () => {
+    let poll = 0;
+    const paneProcesses = async () => { poll += 1; return poll === 1 ? idle(["/bin/zsh"]) : wrapper("claude"); };
+    const readPane = async () => (poll >= 4 ? { agent: "claude-code" } : undefined);
+    const result = await continueAgentLaunch(PANE, {
+      ...base, targetKind: "claude", continuesTarget: "claude", paneProcesses, readPane, sendText: async () => {},
+    });
+    expect(result).toEqual({ agent_started: true });
+    expect(poll).toBeGreaterThanOrEqual(4);
+  });
+
+  it("says agent_still_starting, keeping the approvals hook, when continues still runs past startTimeoutMs", async () => {
+    const { hub, forgot } = hooked("codex");
+    let poll = 0;
+    const paneProcesses = async () => { poll += 1; return poll === 1 ? idle(["/bin/bash"]) : wrapper("codex"); };
+    try {
+      const result = await continueAgentLaunch(PANE, {
+        ...base, targetKind: "codex", continuesTarget: "codex", startTimeoutMs: 60, paneProcesses, readPane: async () => undefined, sendText: async () => {},
+      });
+      expect(result).toEqual({ agent_started: false, error: { code: "agent_still_starting", message: "codex is still starting in the new tab." } });
+      expect(forgot).toHaveBeenCalledTimes(1);
+    } finally { hub.stop(); }
+  });
+
+  it("fails, and lets the approvals hook go, when continues exits back to the shell without starting the target", async () => {
+    const { hub, forgot } = hooked("codex");
+    let poll = 0;
+    const paneProcesses = async () => {
+      poll += 1;
+      return poll === 2 ? wrapper("codex") : idle(["/bin/bash"]);
+    };
+    try {
+      const result = await continueAgentLaunch(PANE, {
+        ...base, targetKind: "codex", continuesTarget: "codex", paneProcesses, readPane: async () => undefined, sendText: async () => {},
+      });
+      expect(result).toEqual({ agent_started: false, error: { code: "agent_start_failed", message: "continues exited before starting the target agent" } });
+      expect(forgot.mock.calls).toEqual([[PANE], [PANE]]);
+    } finally { hub.stop(); }
+  });
+
+  it("quotes cmd.exe's env assignment and arguments through cmdQuote, refusing a %, and types PowerShell's with $env:", async () => {
+    let hook = "relay";
+    const { hub, forgot } = hooked("codex", (args) => [...args ?? [], "--hook", hook]);
+    const sent: string[] = [];
+    const keys: string[][] = [];
+    const shell = (argv0: string) => async () => ({ shell_pid: 100, foreground_processes: [{ pid: 100, argv: [argv0] }] });
+    const windows = { continuesExecutable: "C:\\bin\\continues.cmd", sessionId: "abc-123", cwd: "C:\\work", platform: "win32", targetKind: "codex", continuesTarget: "codex",
+      sendText: async (_pane: string, text: string) => { sent.push(text); }, sendKeys: async (_pane: string, entered: string[]) => { keys.push(entered); } } as const;
+    try {
+      expect(await continueAgentLaunch(PANE, { ...windows, paneProcesses: shell("C:\\Windows\\System32\\cmd.exe") })).toEqual({ agent_started: true });
+      expect(sent.at(-1)).toBe(`set "CONTINUES_OVIS=1" && "C:\\bin\\continues.cmd" "resume" "abc-123" "--in" "codex" "--no-tui" "--" "--hook" "relay"`);
+      expect(await continueAgentLaunch(PANE, { ...windows, paneProcesses: shell("C:\\Program Files\\PowerShell\\7\\pwsh.exe") })).toEqual({ agent_started: true });
+      expect(sent.at(-1)).toBe(`$env:CONTINUES_OVIS='1'; & 'C:\\bin\\continues.cmd' 'resume' 'abc-123' '--in' 'codex' '--no-tui' '--' '--hook' 'relay'`);
+      expect(keys).toEqual([["Enter"], ["Enter"]]);
+      expect(forgot).toHaveBeenCalledTimes(2);
+
+      hook = "C:\\Users\\%DEV%\\relay";
+      const refused = await continueAgentLaunch(PANE, { ...windows, paneProcesses: shell("C:\\Windows\\System32\\cmd.exe") });
+      expect(refused).toEqual({ agent_started: false, error: { code: "agent_start_failed", message: "this argument cannot be typed into cmd.exe" } });
+      expect(sent).toHaveLength(2);
+      expect(forgot).toHaveBeenCalledTimes(4);
+    } finally { hub.stop(); }
   });
 });
