@@ -6,7 +6,7 @@ import { FakeHerdr, type Bounds } from "./herdr.ts";
 import type { Rule } from "./observations.ts";
 
 const edits = {
-  "COL-1": ["handlers.onStatus(parsed.paneId, parsed.status, parsed.agent, undefined, parsed.time);", ""],
+  "COL-1": ["handlers.onStatus(parsed.paneId, parsed.status, parsed.agent, undefined, parsed.time, parsed.error);", ""],
   "COL-2": ["if (newerThan(pane.pane_id, askedAt) || before === undefined", "if (before === undefined"],
   "COL-3": ["if (sameSet) {", "if (sameSet || paneIds.length > 1) {"],
   "COL-4": ["else if (gap) replayFor = generation;", "else if (gap) replayFor = null;"],
