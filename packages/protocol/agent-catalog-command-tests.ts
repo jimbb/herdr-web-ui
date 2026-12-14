@@ -310,5 +310,19 @@ export const COMMAND_TESTS: Readonly<Record<string, readonly CommandTest[]>> = {
       result: "ok",
       note: "dsh 0.2.1-rc.5, dsh-tui 0.17.0; its first start needs pnpm, and on a fresh dsh home dsh refuses that dsh-tui until allow-version --accept-risk (checked on Linux 2026-11-01)"
     }
+  ],
+  "linux|npm install -g @juliusbrussee/caveman-code": [
+    {
+      on: "2026-11-13",
+      where: "docker node:24-bookworm-slim arm64; Node 24.22.3, npm 11.19.1; no Python or build tools",
+      result: "failed",
+      note: "no prebuilt better-sqlite3 for Node 24 on arm64, and node-gyp finds no Python to build it"
+    },
+    {
+      on: "2026-11-13",
+      where: "docker node:24-bookworm-slim arm64; Node 24.22.3, npm 11.19.1; python3, make and g++ added",
+      result: "ok",
+      note: "0.65.2"
+    }
   ]
 };

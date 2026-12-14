@@ -26,6 +26,7 @@ export const AGENT_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   droid: "Droid",
   muse: "Muse Code",
   "dsh-tui": "DeepSeek Harness",
+  "caveman-code": "Caveman Code",
   hermes: "Hermes",
 };
 

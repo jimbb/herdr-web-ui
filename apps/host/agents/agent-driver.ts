@@ -27,6 +27,7 @@ import { ConversationUnavailable, type StreamSource } from "./common/conversatio
 import type { ModelControl } from "./common/model-control.ts";
 import { sessionResume } from "./common/resume.ts";
 import { isDshProcess } from "./dsh/dsh.ts";
+import { isCavemanProcess } from "./caveman/caveman.ts";
 import { isGjcProcess } from "./gjc/gjc-runtime.ts";
 import { isOmoProcess, omoProcessIdentity } from "./omo/omo.ts";
 import { startDshTui } from "./dsh/dsh-launch.ts";
@@ -151,6 +152,8 @@ const drivers = {
     stream: streamReaders.gjc, resume: sessionResume("gjc"),
   },
   "dsh-tui": { launch: { shell: true, windows: false, process: isDshProcess, start: startDshTui }, prompt: dialogs("dsh-tui", { blockedOnly: true }), page: pageReaders.dsh },
+  // a pi fork the pane's shell starts; its chat reads pi's session format from its own store (agents/caveman/caveman.ts)
+  "caveman-code": { launch: { shell: true, windows: false, process: isCavemanProcess } },
   opencode: {
     commands: { sessionBound: true, route: openCodeCommand, send: sendOpenCodeCommand }, prompt: dialogs("opencode"),
     page: pageReaders.opencode, resume: sessionResume("opencode"),

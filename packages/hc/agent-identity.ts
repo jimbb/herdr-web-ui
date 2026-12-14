@@ -25,9 +25,10 @@ export const AGENT_LABELS: Record<string, string> = {
   cmd: "Command Code",
   letta: "Letta Code",
   "dsh-tui": "DeepSeek Harness",
+  "caveman-code": "Caveman Code",
 };
 
-export const SHELL_AGENT_KINDS = ["omo", "gjc", "dsh-tui", "cmd"] as const;
+export const SHELL_AGENT_KINDS = ["omo", "gjc", "dsh-tui", "cmd", "caveman-code"] as const;
 
 /**
  * Today herdr-core's snapshot names its panes here (herdr's TUI names its own); sessions and status

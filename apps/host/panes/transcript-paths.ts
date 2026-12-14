@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { cavemanAgentDir, cavemanTranscriptPath } from "../agents/caveman/caveman.ts";
 import { closeSync, readSync, realpathSync, statSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import nodePath, { basename, dirname, relative, sep, type PlatformPath } from "node:path";
@@ -656,6 +657,13 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
       if (found === null) throw new ConversationUnavailable("no_session_path");
       if ("unwritten" in found) throw new ConversationNotStarted(found.unwritten.id, "pi-transcript", found.unwritten.path);
       return { source: "pi-transcript", path: found.path, piAgentDir: found.agentDir, piFile: found.identity, piSelection: found.selection };
+    }
+    // Caveman Code: a pi fork, read as pi from its own store (agents/caveman/caveman.ts)
+    if (agent === "caveman-code") {
+      const found = await cavemanTranscriptPath(paneId, known?.foreground_processes);
+      if (found === null) throw new ConversationUnavailable("no_session_path");
+      if ("unwritten" in found) throw new ConversationNotStarted(found.unwritten.id, "pi-transcript", found.unwritten.path);
+      return { source: "pi-transcript", path: found.path, piAgentDir: cavemanAgentDir() };
     }
     if (agent === "cmd") {
       const found = await cmdTranscriptPath(paneId, { told: toldSession(paneId, "cmd"), processes: known?.foreground_processes });
