@@ -2,7 +2,7 @@ import { freeAgentName } from "./agent-name.ts";
 import { launchedAgents } from "./launched-agents.ts";
 import { agentDriver } from "../agents/agent-driver.ts";
 import { shellAgentExecutable, startShellAgent, type ShellAgentLocator } from "../agents/shell-agents.ts";
-import { HerdrError, paneGet, paneProcessInfo, paneSendKeys, paneSendText, sessionSnapshot } from "../herdr/client.ts";
+import { HerdrError, paneGet, paneProcessInfo, sessionSnapshot } from "../herdr/client.ts";
 import { SHELL_AGENTS } from "../agents/shell-agents.ts";
 import { paneShell } from "../agents/common/shell-agent.ts";
 import { isDevinProcess } from "../agents/devin/devin-session.ts";
@@ -244,8 +244,8 @@ export async function continueAgentLaunch(
     const extraArgs = args === undefined ? [] : !launch.shell && launch.args ? launch.args(kind, args, { platform, dir: options.settingsDir }) : args;
     const env: Record<string, string> = { CONTINUES_OVIS: "1" };
     const readProcesses = options.paneProcesses ?? ((id: string) => paneProcessInfo(id));
-    const sendText = options.sendText ?? ((id: string, text: string) => paneSendText(id, text));
-    const sendKeys = options.sendKeys ?? ((id: string, keys: string[]) => paneSendKeys(id, keys));
+    const sendText = options.sendText ?? ((id: string, text: string) => inputController.sendText(ovisWriter("agent"), id, text));
+    const sendKeys = options.sendKeys ?? ((id: string, keys: string[]) => inputController.sendKeys(ovisWriter("agent"), id, keys));
     const shellDeadline = Date.now() + (options.shellTimeoutMs ?? 10_000);
     let shellInfo: ContinueProcessInfo | undefined;
     for (;;) {
