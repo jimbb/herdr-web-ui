@@ -346,7 +346,7 @@ describe("questionTargets", () => {
   it("takes the waiting rows with their seq", () => {
     const shown = machines();
     const targets = questionTargets(inboxOrder(shown, activity), activity);
-    expect(targets.map((t) => [t.machineId, t.paneId, t.seq]).sort()).toEqual([["local", "w1C:p1", 0], ["local", blockedPane, 7]]);
+    expect(targets.map((t) => [t.machineId, t.paneId, t.seq]).sort((a, b) => a.join(",").localeCompare(b.join(",")))).toEqual([["local", "w1C:p1", 0], ["local", blockedPane, 7]]);
   });
 
   it("names each target's herdr lifetime", () => {

@@ -101,7 +101,7 @@ describe("agent queue bridge", () => {
       token: "service-token",
       getPreferences: () => ({ revision: 0, settings: {} }),
       fetch: async (input, init) => {
-        const path = new URL(input.toString()).pathname;
+        const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
         requests.push(path);
         if (path === "/api/queue/events") {
           if (serviceDown) return new Response(null, { status: 503 });
@@ -143,7 +143,7 @@ describe("agent queue bridge", () => {
       reconnectMs: 100,
       getPreferences: () => ({ revision: 0, settings: {} }),
       fetch: async (input, init) => {
-        const path = new URL(input.toString()).pathname;
+        const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
         requests.push(path);
         if (path === "/api/queue/events") {
           if (serviceDown) return new Response(null, { status: 503 });
@@ -167,7 +167,7 @@ describe("agent queue bridge", () => {
       expect((await readHealth()).agent_queue).toBeUndefined();
       expect(requests).not.toContain("/api/queue");
     } finally {
-      app.stop();
+      await app.stop();
       ping.mockRestore();
       rmSync(stateDir, { recursive: true, force: true });
     }
@@ -236,7 +236,7 @@ describe("agent queue bridge", () => {
       reconnectMs: 5,
       getPreferences: () => ({ revision: 0, settings: {} }),
       fetch: async (input, init) => {
-        const path = new URL(input.toString()).pathname;
+        const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
         if (path === "/api/queue/events") {
           eventsSse = openSse(`event: queue\ndata: ${JSON.stringify(runningSnap)}\n\n`, init?.signal ?? undefined);
           return new Response(eventsSse.body, { headers: { "content-type": "text/event-stream" } });
@@ -246,7 +246,7 @@ describe("agent queue bridge", () => {
           launcherSse = openSse(": connected\n\n", init?.signal ?? undefined);
           return new Response(launcherSse.body, { headers: { "content-type": "text/event-stream" } });
         }
-        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        const body = init?.body ? JSON.parse(typeof init.body === "string" ? init.body : "null") : null;
         posts.push({ path, body });
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
       },
@@ -312,7 +312,7 @@ describe("agent queue bridge", () => {
         return await finishLaunch.promise;
       },
       fetch: async (_input, init) => {
-        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const body = JSON.parse(typeof init?.body === "string" ? init.body : "null") as Record<string, unknown>;
         posted.push(body);
         return new Response(JSON.stringify({ error: { code: "conflict", message: "too late" } }), { status: body["ok"] ? 409 : 200 });
       },
@@ -338,7 +338,7 @@ describe("agent queue bridge", () => {
       openTab: async () => "p-late",
       launchAgent: async () => ({ agent_started: true }),
       fetch: async (_input, init) => {
-        posted.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        posted.push(JSON.parse(typeof init?.body === "string" ? init.body : "null") as Record<string, unknown>);
         return new Response(null, { status: 404 });
       },
     });
@@ -361,7 +361,7 @@ describe("agent queue bridge", () => {
       token: "service-token",
       getPreferences: () => ({ revision: 0, settings: {} }),
       fetch: async (input, init) => {
-        if (new URL(input.toString()).pathname === "/api/queue/events") {
+        if (new URL(input instanceof Request ? input.url : String(input)).pathname === "/api/queue/events") {
           eventsSse = openSse(`event: queue\ndata: ${JSON.stringify(blockedSnap)}\n\n`, init?.signal ?? undefined);
           return new Response(eventsSse.body, { headers: { "content-type": "text/event-stream" } });
         }
@@ -390,7 +390,7 @@ describe("agent queue bridge", () => {
         reconnectMs: 100,
         getPreferences: () => ({ revision: 0, settings: {} }),
         fetch: async (input, init) => {
-          const path = new URL(input.toString()).pathname;
+          const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
           if (path === "/api/queue/events") {
             eventsSse = openSse(`event: queue\ndata: ${JSON.stringify(snapshot)}\n\n`, init?.signal ?? undefined);
             return new Response(eventsSse.body, { headers: { "content-type": "text/event-stream" } });

@@ -48,10 +48,10 @@ export function addressBarRefs() {
 }
 
 export function useAddressBarOf(place: ShownPlace, refs: AddressBarRefs, app: {
-  showInbox(): void;
-  leaveInbox(): void;
-  leaveFile(): boolean;
-  setNewSessionOpen(open: boolean): void;
+  showInbox: () => void;
+  leaveInbox: () => void;
+  leaveFile: () => boolean;
+  setNewSessionOpen: (open: boolean) => void;
 }): void {
   const { machineId, paneId, newSessionOpen, newFields, sidebarCollapsed, snapshot, viewing, linkLanded, inbox, settings = null, dialogMachineId, rosterOut, mode } = place;
   const machine = { id: machineId, name: "workstation", kind: "local", enabled: true, state: "connected", error: null, snapshot } as Machine;

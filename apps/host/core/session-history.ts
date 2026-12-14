@@ -280,6 +280,7 @@ function sessionFromTranscript(transcript: NativeTranscript): { agent: string | 
     case "kimi-transcript": return { agent: "kimi", id: basename(dirname(transcript.path)) || null };
     case "kiro-transcript": return { agent: "kiro", id: transcript.session || null };
     case "dsh-transcript": return { agent: "dsh-tui", id: basename(dirname(transcript.path)) || null };
+    case "gjc-transcript": case "hermes-transcript": case "letta-transcript": case "muse-transcript": case "omo-transcript": case "omp-transcript": case "pi-transcript":
     default: return { agent: null, id: null };
   }
 }

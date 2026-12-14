@@ -51,7 +51,7 @@ export interface InboxMore {
   label: string;
   expanded: boolean;
   popup: "menu" | "dialog";
-  onPress(anchor: HTMLElement): void;
+  onPress: (anchor: HTMLElement) => void;
 }
 
 export interface InboxListProps {
@@ -62,17 +62,17 @@ export interface InboxListProps {
   watching: boolean;
   wide: boolean;
   filter: InboxFilter;
-  onFilter(filter: InboxFilter): void;
+  onFilter: (filter: InboxFilter) => void;
   query: string;
-  onQuery(query: string): void;
+  onQuery: (query: string) => void;
   scroll: RefObject<number>;
   focus: { opening: number; taken: RefObject<number>; row?: string | null };
   current?: string | null;
-  onOpen(machineId: string, paneId: string): void;
-  queue?: { snapshot: QueueSnapshot; onOpen(taskId: string): void; onChange(next: QueueSnapshot): void } | undefined;
-  onNew(machineId: string): void;
+  onOpen: (machineId: string, paneId: string) => void;
+  queue?: { snapshot: QueueSnapshot; onOpen: (taskId: string) => void; onChange: (next: QueueSnapshot) => void } | undefined;
+  onNew: (machineId: string) => void;
   onNewTab?: ((machineId: string, workspaceId: string) => void) | undefined;
-  onClosed?(machineId: string, paneId: string): void;
+  onClosed?: (machineId: string, paneId: string) => void;
   continuesByMachine?: ReadonlyMap<string, AgentsResponse> | undefined;
   onContinueIn?: ((target: ContinueInTarget) => void) | undefined;
   questionReads: QuestionReads;
@@ -80,7 +80,7 @@ export interface InboxListProps {
   more?: InboxMore;
   note?: ReactNode;
   connection?: HeaderConnection;
-  failure?: { error: string; retry(): Promise<void> | void } | null;
+  failure?: { error: string; retry: () => Promise<void> | void } | null;
 }
 
 const TILE_MARKS = new Set(["claude", "omp", "omo"]);
@@ -426,7 +426,7 @@ export function InboxList({ ref, machines, activity, watching, wide, filter, onF
 
   const rowIndexes = new Map(rows.map((row, index) => [row.key, index]));
   const drawEntry = (entry: (typeof displayed)[number]) => {
-    if (entry.kind === "queue") return queue && <InboxQueueRow key={entry.key} entry={entry} popup={popup} watching={watching} busy={queueBusy} onOpen={queue.onOpen} onAction={runQueueAction} list={root} />;
+    if (entry.kind === "queue") return queue && <InboxQueueRow key={entry.key} entry={entry} popup={popup} watching={watching} busy={queueBusy} onOpen={queue.onOpen} onAction={(mutation, restoreFocus) => { void runQueueAction(mutation, restoreFocus); }} list={root} />;
     const rowIndex = rowIndexes.get(entry.key)!;
     const row = rows[rowIndex]!;
     const open = wide && row.key === current;

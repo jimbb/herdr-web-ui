@@ -25,7 +25,7 @@ describe("ContinueInDialog", () => {
   it("loads agents, hides the source agent and unsupported targets, and surfaces server errors", async () => {
     let failLaunch = true;
     spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request) => {
-      const url = String(input);
+      const url = input instanceof Request ? input.url : String(input);
       if (url.includes("/agents")) {
         return Response.json({
           continues: true,
@@ -70,7 +70,7 @@ describe("ContinueInDialog", () => {
 
   it("offers Open when the target is still starting past the start timeout", async () => {
     spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request) => {
-      const url = String(input);
+      const url = input instanceof Request ? input.url : String(input);
       if (url.includes("/agents")) {
         return Response.json({ continues: true, agents: [{ kind: "claude", label: "Claude Code", installed: true }, { kind: "codex", label: "Codex", installed: true }] });
       }

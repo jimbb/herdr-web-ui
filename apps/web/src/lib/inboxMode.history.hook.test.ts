@@ -13,12 +13,12 @@ import { INBOX_FROM_KEY, useInbox } from "./useInbox.ts";
 
 const loaded = { settings: { ...settingsHistory }, sheet: { ...sheetHistory } };
 beforeAll(() => {
-  mock.module("./settingsHistory.ts", () => ({ ...loaded.settings, settingsSteppedOff: () => false }));
-  mock.module("./sheetHistory.ts", () => ({ ...loaded.sheet, sheetSteppedOff: () => false }));
+  void mock.module("./settingsHistory.ts", () => ({ ...loaded.settings, settingsSteppedOff: () => false }));
+  void mock.module("./sheetHistory.ts", () => ({ ...loaded.sheet, sheetSteppedOff: () => false }));
 });
 afterAll(() => {
-  mock.module("./settingsHistory.ts", () => loaded.settings);
-  mock.module("./sheetHistory.ts", () => loaded.sheet);
+  void mock.module("./settingsHistory.ts", () => loaded.settings);
+  void mock.module("./sheetHistory.ts", () => loaded.sheet);
 });
 
 type Params = Parameters<typeof useAddressBar>[0];

@@ -716,7 +716,7 @@ export async function answerPrompt(request: Pick<Request, "signal">, body: Promp
               return gjcCustomEditorMatches(screen, parsed, draft);
             case "agy-approval": case "agy-trust": case "claude-approval": case "claude-confirm":
             case "claude-effort": case "claude-goal": case "claude-held": case "claude-model": case "claude-plan":
-            case "claude-question": case "claude-submit": case "cmd-question": case "codex-approval":
+            case "claude-question": case "claude-submit": case "cmd-question": case "cmd-submit": case "codex-approval":
             case "codex-async-question": case "codex-menu": case "codex-model": case "codex-question":
             case "codex-queued-question": case "copilot-question": case "devin-trust": case "dsh-question":
             case "fallback-keys": case "fallback-menu": case "hermes-approval": case "hermes-help":

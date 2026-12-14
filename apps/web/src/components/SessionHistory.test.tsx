@@ -14,7 +14,7 @@ describe("SessionHistory", () => {
   beforeEach(() => {
     page = openPage("http://ovis.test/");
     Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: page.window.HTMLElement });
-    spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request) => String(input).includes("/agents") ? Response.json({ agents: [{ kind: "pi", label: "Pi" }, { kind: "codex", label: "Codex" }] }) : Response.json({ workspace_id: "w1", agent: "pi", cwd: "/repo", sessions: [] }), { preconnect: globalThis.fetch.preconnect }));
+    spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request) => (input instanceof Request ? input.url : String(input)).includes("/agents") ? Response.json({ agents: [{ kind: "pi", label: "Pi" }, { kind: "codex", label: "Codex" }] }) : Response.json({ workspace_id: "w1", agent: "pi", cwd: "/repo", sessions: [] }), { preconnect: globalThis.fetch.preconnect }));
   });
 
   afterEach(async () => {
@@ -34,7 +34,7 @@ describe("SessionHistory", () => {
   it("shows Continue in… on rows when continues is available and hides source, uninstalled, and unsupported agents", async () => {
     const fetched: { url: string; body?: string }[] = [];
     spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
-      const url = String(input);
+      const url = input instanceof Request ? input.url : String(input);
       fetched.push({ url, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
       if (url.includes("/agents")) {
         return Response.json({

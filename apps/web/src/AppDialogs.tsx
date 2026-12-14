@@ -123,7 +123,7 @@ export interface AppDialogsProps {
   /** the agent inbox mode is on: the palette offers no row its shell has no place for */
   inMode?: boolean;
   /** the Continue in… dialog's session, and each PC's agents it may hand off to (lib/useContinuesOffered.ts) */
-  continueIn?: { target: ContinueInTarget | null; agents: (machineId: string) => AgentKind[] | undefined; close(): void; continued(machineId: string, paneId: string): void };
+  continueIn?: { target: ContinueInTarget | null; agents: (machineId: string) => AgentKind[] | undefined; close: () => void; continued: (machineId: string, paneId: string) => void };
 }
 
 /** The dialogs over the app (new workspace, history, PCs, settings, files, diffs, the palette): App opens and closes them. */

@@ -112,7 +112,7 @@ export interface AppActionInputs {
   queueSupported: boolean;
   setQueueOpen: (open: boolean | string) => void;
   /** an open inbox thread's own close controller (lib/inboxThreadClose.ts): Close pane goes through it there */
-  threadClose: { offered: boolean; request(): void };
+  threadClose: { offered: boolean; request: () => void };
 }
 
 /** The app's actions (keys, palette, menus, the sidebar) over App's state, built once per change of what they read. */

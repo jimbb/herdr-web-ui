@@ -149,7 +149,7 @@ function finishDemoQueueTask(paneId: string): void {
 async function readQueueJson(init: RequestInit | undefined, input: RequestInfo | URL): Promise<Record<string, unknown> | Response> {
   let body: unknown;
   try {
-    body = init?.body ? JSON.parse(String(init.body)) : input instanceof Request ? await input.clone().json() : undefined;
+    body = typeof init?.body === "string" ? JSON.parse(init.body) : input instanceof Request ? await input.clone().json() : undefined;
   } catch {
     return error("invalid_json", "request body must be JSON", 400);
   }

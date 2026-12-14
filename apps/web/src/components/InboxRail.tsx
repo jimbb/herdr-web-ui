@@ -7,14 +7,14 @@ import { useAnnouncedText } from "../lib/useAnnouncedText.ts";
 import "./InboxRail.css";
 
 export interface InboxRailProps {
-  onExit(): void;
-  onInbox(): void;
-  waiting: { count: number; open(): void } | null;
-  alerts: { on: boolean; title: string; toggle(): void };
-  onSettings(): void;
+  onExit: () => void;
+  onInbox: () => void;
+  waiting: { count: number; open: () => void } | null;
+  alerts: { on: boolean; title: string; toggle: () => void };
+  onSettings: () => void;
   connection: HeaderConnection;
   saidByThread: boolean;
-  shortcutTitle(label: string, id: "settings"): string;
+  shortcutTitle: (label: string, id: "settings") => string;
 }
 
 export function InboxRail({ onExit, onInbox, waiting, alerts, onSettings, connection, saidByThread, shortcutTitle }: InboxRailProps) {

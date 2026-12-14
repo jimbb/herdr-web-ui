@@ -104,14 +104,14 @@ export async function openAddPc(exit: "app" | "shell"): Promise<void> {
   leavePageFromSheet("/#add");
 }
 
-interface Props { machines: Machine[]; footerStart?: ReactNode; inbox?: { open(): void } | null; allMachines?: Machine[]; selectedMachineId: string; selectedPaneId: string | null; activity?: SidebarActivity; actions: AppActions; watching?: boolean | undefined; appLayout?: (machineId: string) => LayoutOffer; drawerOpen?: boolean; filterRequest?: number; onSelect(machineId: string, paneId: string | null): void; onNew(machineId: string): void; onSetup(machine: Machine, update?: boolean): void; onUsageLogin(paneId: string): void;
+interface Props { machines: Machine[]; footerStart?: ReactNode; inbox?: { open: () => void } | null; allMachines?: Machine[]; selectedMachineId: string; selectedPaneId: string | null; activity?: SidebarActivity; actions: AppActions; watching?: boolean | undefined; appLayout?: (machineId: string) => LayoutOffer; drawerOpen?: boolean; filterRequest?: number; onSelect(machineId: string, paneId: string | null): void; onNew(machineId: string): void; onSetup(machine: Machine, update?: boolean): void; onUsageLogin(paneId: string): void;
   /** the roster's reads failed on a relay carrier that stayed down (useRosterError): told beside this PC's own row */
   carrierLost?: { at: number; retry(): void } | null;
   /** closes the phone's drawer, whose step off the history a page left from it waits for (sheetHistory.ts leavePageFromSheet) */
   closeDrawer?: () => void;
   /** each PC's agents and whether it has `continues`, for the Agents list's Continue in… (AgentSidebar.tsx) */
   continuesByMachine?: ReadonlyMap<string, AgentsResponse>;
-  onContinueIn?(target: ContinueInTarget): void;
+  onContinueIn?: (target: ContinueInTarget) => void;
 }
 function FilterSuggestions({ id, machines, branches, unnamed, agentTree }: {
   id: string; machines: Machine[]; branches: SidebarBranchLabels; unnamed: ReadonlySet<string>; agentTree: boolean;
@@ -461,7 +461,7 @@ function splitPcRows<T>(rows: readonly T[], off: (row: T) => boolean): [off: T[]
 export { machineAway, type MachineAway } from "../lib/relay/pcSession.ts";
 
 /** the way into the agent inbox, beside the gear; its badge counts the sessions waiting for you, as More's dot does */
-function InboxEntry({ open }: { open(): void }) {
+function InboxEntry({ open }: { open: () => void }) {
   const t = useT();
   const { waiting } = useContext(SessionSummaryContext);
   const label = waiting > 0 ? `${t("Inbox")} · ${t("{count} waiting for you", { count: waiting })}` : t("Inbox");

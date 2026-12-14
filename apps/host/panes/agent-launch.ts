@@ -288,7 +288,8 @@ export async function continueAgentLaunch(
         throw new Error("continues did not start in the pane");
       }
     } else {
-      const shell = paneShell(String(shellInfo?.foreground_processes?.[0]?.argv?.[0] ?? "powershell.exe"));
+      const front = shellInfo?.foreground_processes?.[0]?.argv?.[0];
+      const shell = paneShell(typeof front === "string" ? front : "powershell.exe");
       const command = shell === "cmd"
         ? `${Object.entries(env).map(([name, value]) => {
           if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error("invalid environment variable name");

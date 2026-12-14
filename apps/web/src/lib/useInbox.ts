@@ -13,18 +13,18 @@ import { newSummaryReads } from "./useInboxSummaries.ts";
 export function useInboxShell({ inMode, shown, show, open, enter, setDrawerOpen, hideFile, selectedPaneId, linkLanded, thread, here, wide = false, focusInput }: {
   inMode: boolean;
   shown: boolean;
-  show(): void;
+  show: () => void;
   open?: () => void;
-  enter(): void;
-  setDrawerOpen(open: boolean): void;
-  hideFile(): void;
+  enter: () => void;
+  setDrawerOpen: (open: boolean) => void;
+  hideFile: () => void;
   selectedPaneId: string | null;
   linkLanded: boolean;
   thread: string | null;
   here?: () => string | null;
   wide?: boolean;
   focusInput?: () => void;
-}): { enterInbox(): void; returnTo: string | null } {
+}): { enterInbox: () => void; returnTo: string | null } {
   useEffect(() => { if (inMode) setDrawerOpen(false); }, [inMode, setDrawerOpen]);
   useEffect(() => { if (inMode && !shown && selectedPaneId === null && linkLanded) show(); }, [inMode, shown, selectedPaneId, linkLanded, show]);
   const wasInMode = useRef(inMode);
@@ -83,7 +83,7 @@ export function wayInOpensThread({ hasRow, view, peek, drawnPanes, splitShown }:
 }
 
 export interface InboxListHandle {
-  toTop(): void;
+  toTop: () => void;
 }
 
 export const INBOX_FROM_KEY = "ovis:from-inbox";

@@ -83,7 +83,7 @@ type EditorState =
   | { mode: "edit"; taskId: string };
 
 /** The sidebar and mobile drawer footer button opening the local per-project agent task queue. */
-export function QueueFootEntry({ snapshot, onOpen }: { snapshot: QueueSnapshot | null; onOpen(): void }) {
+export function QueueFootEntry({ snapshot, onOpen }: { snapshot: QueueSnapshot | null; onOpen: () => void }) {
   const t = useT();
   const { running, queued, active, paused } = queueBadgeCounts(snapshot);
   const parts = [

@@ -47,9 +47,9 @@ export function pageStartsInInbox(setting: boolean, phone: boolean, link: AppLin
 
 export interface InboxMode {
   on: boolean;
-  at(): boolean;
-  enter(): void;
-  leave(): void;
+  at: () => boolean;
+  enter: () => void;
+  leave: () => void;
   drawerBlocked: RefObject<boolean>;
 }
 

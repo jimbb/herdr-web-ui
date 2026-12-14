@@ -12,8 +12,8 @@ export function InboxQueueRow({ entry, popup, watching, busy, onOpen, onAction, 
   popup: "dialog" | "menu";
   watching: boolean;
   busy: boolean;
-  onOpen(id: string): void;
-  onAction(mutation: () => Promise<QueueSnapshot>, restoreFocus?: () => void): void;
+  onOpen: (id: string) => void;
+  onAction: (mutation: () => Promise<QueueSnapshot>, restoreFocus?: () => void) => void;
   list: RefObject<HTMLElement | null>;
 }) {
   const t = useT();

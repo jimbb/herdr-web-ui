@@ -97,7 +97,7 @@ describe("InboxList", () => {
     }
     const prototype = page.window.HTMLElement.prototype;
     for (const key of ["focus", "scrollTop", "getClientRects"]) prototypeDescriptors.set(key, Object.getOwnPropertyDescriptor(prototype, key));
-    const focus = prototype.focus;
+    const focus = prototypeDescriptors.get("focus")?.value as HTMLElement["focus"];
     Object.defineProperty(prototype, "focus", { configurable: true, value(this: HTMLElement, options?: FocusOptions) {
       const classes = [...this.classList];
       const name = this.tagName === "SECTION" ? "section" : this.tagName === "INPUT" ? "input" : classes[0] === "icon-button" ? classes.find((part) => part.startsWith("inbox-") && part !== "inbox-round") ?? classes[0] : classes[0];
@@ -109,7 +109,7 @@ describe("InboxList", () => {
     } });
     const positions = new WeakMap<HTMLElement, number>();
     Object.defineProperty(prototype, "scrollTop", { configurable: true, get(this: HTMLElement) { return positions.get(this) ?? 0; }, set(this: HTMLElement, value: number) { positions.set(this, Math.min(value, scrollMax)); } });
-    const rects = prototype.getClientRects;
+    const rects = prototypeDescriptors.get("getClientRects")?.value as HTMLElement["getClientRects"];
     Object.defineProperty(prototype, "getClientRects", { configurable: true, value(this: HTMLElement) {
       return this.classList.contains("inbox-search-toggle") ? drawn.options.searchToggleHidden ? [] : [{}] : Reflect.apply(rects, this, []);
     } });
