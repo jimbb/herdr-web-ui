@@ -103,6 +103,11 @@ export interface AppActionInputs {
   soloSlot: ReturnType<typeof useSplitState>["soloSlot"];
   guideShown: boolean;
   paneLocked: ReturnType<typeof usePaneLocked>;
+  /** the agent inbox: its list shown over the pane, the mode on, and the ways in and out (null where it is not offered) */
+  inbox: { readonly shown: boolean; readonly shownRef: { readonly current: boolean } };
+  inMode: boolean;
+  drawerBlocked: { readonly current: boolean };
+  inboxMode: { on: boolean; go: () => void } | null;
 }
 
 /** The app's actions (keys, palette, menus, the sidebar) over App's state, built once per change of what they read. */
@@ -112,7 +117,7 @@ export function useAppActions({
   setSessionHistory, setWorktreeFor, tabStripMounted, appLayout, requestRename, requestCloseTab, selectionRef, movingPanes, selectTarget, selectTargetRef, picks,
   machinesRef, followPaneMove, moveRefused, layoutRefused, openPalette, lenses, setFindRequest, setSettingsSection, setSettingsOpen, setUpdateRemote, addPcFocusReturn,
   setAddPcPreset, setMachineDialog, auth, canSignOut, lock, bell, enableNotifications, revealFiles, canReopenPanel, reopenClosedPanel, openWebPage, selectedSearchable,
-  requestSearch, split, soloSlot, guideShown, paneLocked
+  requestSearch, split, soloSlot, guideShown, paneLocked, inbox, inMode, drawerBlocked, inboxMode
 }: AppActionInputs): AppActions {
   const newTabTarget = (target?: { machineId: string; workspaceId: string }) => {
     const machineId = target?.machineId ?? selectionRef.current.machineId;
@@ -129,8 +134,10 @@ export function useAppActions({
     return { machineId, workspace, cwd: workspace.worktree?.checkout_path ?? inFront?.cwd ?? null, agent: inFront?.agent ?? null, panes };
   };
 
-  const closeOffered = selectedPane !== null && auth?.role !== "watch" && !guideShown && !paneLocked(selectedPane.pane_id);
-  const tabCloseOffered = selectedPane !== null && tabStripMounted && auth?.role !== "watch" && !guideShown;
+  // a pane hidden under the mode's list is not closed, typed into, split or zoomed by a key: the shortcuts listen on the window, past its inert slot
+  // nor is an inbox mode thread: the mode's shell has no tab row, split or pane menu to close from
+  const closeOffered = selectedPane !== null && auth?.role !== "watch" && !guideShown && !inbox.shown && !inMode && !paneLocked(selectedPane.pane_id);
+  const tabCloseOffered = selectedPane !== null && tabStripMounted && auth?.role !== "watch" && !guideShown && !inbox.shown && !inMode;
   // a sidebar row's Rename tab and Close tab: the pick leaves the inbox (useSelectTarget's onPick), and the request waits
   // for the tab row that pick mounts (useRenameRequest keeps a request aimed at the pane being selected). It is aimed at
   // the pane the pick shows: a pick of a zoomed tab's other pane lands on the zoomed one (useSelectedLayout). A picked
@@ -188,9 +195,9 @@ export function useAppActions({
         if (next) selectPane(next);
       },
       setView,
-      counted: appCounted((): AppCountingState => ({ actions, machineId: selectedMachineId, tabTarget: newTabTarget() !== null })),
+      counted: appCounted((): AppCountingState => ({ actions, machineId: selectedMachineId, inbox, inMode, tabTarget: newTabTarget() !== null })),
       toggleView: (source) => { if (terminalPeek !== null) endPeek(); else setView(view === "chat" ? "terminal" : "chat", source); setDrawerOpen(false); },
-      focusInput: () => { paneControls.current?.focusInput(); },
+      focusInput: () => { if (!inbox.shown) paneControls.current?.focusInput(); },
       scrollPage: (direction) => paneControls.current?.scrollPage(direction),
       openNewSession: () => {
         setDrawerOpen(false);
@@ -199,6 +206,7 @@ export function useAppActions({
         setNewSessionOpen(true);
       },
       openNewTab: (target) => {
+        if (target === undefined && (inbox.shown || inMode)) return;
         const found = newTabTarget(target);
         if (!found) return;
         const { machineId, workspace, cwd } = found;
@@ -208,14 +216,16 @@ export function useAppActions({
         setNewSessionOpen(true);
       },
       renameTab: () => {
-        if (selectedPaneId === null || !tabStripMounted || !appLayout.rename) return;
+        if (selectedPaneId === null || !tabStripMounted || !appLayout.rename || inbox.shown || inMode) return;
         setDrawerOpen(false);
         requestRename(selectedMachineId, selectedPaneId);
       },
       openTerminalTab: async (target) => {
+        if (target === undefined && (inbox.shown || inMode)) return;
         const found = newTabTarget(target);
         if (!found) return;
         const asked = selectionRef.current;
+        const shellAsked = [drawerBlocked.current, inbox.shownRef.current];
         const ahead = catchTypeAhead();
         let created: Awaited<ReturnType<typeof host.workspaces.createTab>>;
         try {
@@ -231,7 +241,7 @@ export function useAppActions({
           throw reason;
         }
         afterTabCreate(() => !machinesRef.current.find((machine) => machine.id === found.machineId)?.snapshot?.panes.some((pane) => pane.pane_id === created.pane_id));
-        const still = selectionStill(asked, selectionRef.current);
+        const still = selectionStill(asked, selectionRef.current) && shellAsked[0] === drawerBlocked.current && shellAsked[1] === inbox.shownRef.current;
         ahead?.handTo(found.machineId, created.pane_id, still);
         if (still) selectTargetRef.current(found.machineId, created.pane_id);
       },
@@ -306,10 +316,12 @@ export function useAppActions({
         setMachineDialog(machine);
       },
       toggleSidebar: () => {
+        if (inMode) return;
         if (window.matchMedia("(max-width: 768px)").matches) setDrawerOpen((open) => !open);
         else setSidebarCollapsed((collapsed) => !collapsed);
       },
-      openSidebarFilter,
+      openSidebarFilter: () => { if (!inMode) openSidebarFilter(); },
+      inboxMode,
       sortWorkspacesByName: auth?.role === "watch" ? null : (machineId) => {
         const roster = machinesRef.current.find((machine) => machine.id === machineId);
         if (roster?.snapshot == null || roster.state !== "connected" || roster.view_only === true) return;
@@ -326,17 +338,17 @@ export function useAppActions({
       // which in the hosted shell is not the PC (and its frame-src frames no other port)
       openLocalPage: settings.webLinks === "panel" && shellMode() !== "relay" ? (url) => { setDrawerOpen(false); openWebPage(url, false, LOCAL_MACHINE); } : null,
       searchConversation: selectedSearchable && selectedPaneId !== null ? () => requestSearch(split ? split.active : soloSlot, selectedMachineId, selectedPaneId) : null,
-      ...layoutActions({ selectedPaneId, offer: appLayout, paneSplits: !selectedPane?.own_tab, selection: selectionRef, roster: snapshotRef, load, selectPane, layoutRefused }),
+      ...layoutActions({ selectedPaneId: inbox.shown || inMode ? null : selectedPaneId, offer: appLayout, paneSplits: !selectedPane?.own_tab, selection: selectionRef, roster: snapshotRef, load, selectPane, layoutRefused }),
       closePane: !closeOffered ? null : () => {
         const target = snapshotRef.current?.panes.find((pane) => pane.pane_id === selectionRef.current.paneId);
         if (target) closeFromPaneMenu(paneActionsRef.current, target);
       },
       closeTab: !tabCloseOffered ? null : () => requestCloseTab(selectedMachineId, selectedPaneId!),
       // the row's menu offers Rename only on a PC whose layout renames, and the tab row checks that and the lock again, as for the palette
-      renameTabOf: auth?.role === "watch" || guideShown ? null : askTabOf(requestRename),
-      closeTabOf: auth?.role === "watch" || guideShown ? null : askTabOf(requestCloseTab),
+      renameTabOf: auth?.role === "watch" || guideShown || inMode ? null : askTabOf(requestRename),
+      closeTabOf: auth?.role === "watch" || guideShown || inMode ? null : askTabOf(requestCloseTab),
     }),
-    [closeOffered, tabCloseOffered, requestCloseTab, requestRename, auth?.role, guideShown, revealFiles, canReopenPanel, reopenClosedPanel, selectPane, selectTarget, selectedPaneId, selectedPane?.own_tab, selectedMachineId, appLayout, reorderCoordinator, tabStripMounted, setView, view, terminalPeek, endPeek, updateSettings, resolvedTheme, canSignOut, lock, bell.run, enableNotifications, load, afterTabCreate, layoutRefused, moveRefused, lenses, openSidebarFilter, selectedSearchable, requestSearch, split, soloSlot, settings.webLinks, settings.sidebarBackgroundWorkspaces, openWebPage],
+    [closeOffered, tabCloseOffered, requestCloseTab, requestRename, auth?.role, guideShown, inbox.shown, inMode, inboxMode, revealFiles, canReopenPanel, reopenClosedPanel, selectPane, selectTarget, selectedPaneId, selectedPane?.own_tab, selectedMachineId, appLayout, reorderCoordinator, tabStripMounted, setView, view, terminalPeek, endPeek, updateSettings, resolvedTheme, canSignOut, lock, bell.run, enableNotifications, load, afterTabCreate, layoutRefused, moveRefused, lenses, openSidebarFilter, selectedSearchable, requestSearch, split, soloSlot, settings.webLinks, settings.sidebarBackgroundWorkspaces, openWebPage],
   );
   return actions;
 }

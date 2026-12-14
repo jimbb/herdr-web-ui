@@ -169,6 +169,7 @@ export interface Settings {
    *  herdr's window does after `herdr tab focus` or a click there; off: only this device's own picks move it */
   followHerdrFocus: boolean;
   sidebarPeek: boolean;
+  phoneInbox: boolean | null;
   sidebarBackgroundWorkspaces: boolean;
   chatFontSize: number | null;
   chatFontFamily: string;
@@ -315,6 +316,7 @@ export const DEFAULT_SETTINGS: Settings = {
   followHerdrFocus: false,
   codexDrag: false,
   sidebarPeek: false,
+  phoneInbox: null,
   sidebarBackgroundWorkspaces: false,
   chatFontSize: null,
   fileFontSize: null,

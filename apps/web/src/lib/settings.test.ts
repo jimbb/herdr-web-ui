@@ -15,7 +15,7 @@ import { NOTICE_VERSION } from "../../../../packages/protocol/telemetry-notice.t
 import { SETTING_SCOPE, telemetrySettingsSnapshot, alertPrefs, CHAT_LANE_MAX_REM, CHAT_LANE_MIN, chatFontSize, chatLaneLength, quickReplyButtons, terminalScrollbackBytes, terminalTheme, forgetPaneViews, wantsVoiceInput } from "./settings.ts";
 import { CHAT_WIDTHS, DEFAULT_SETTINGS, DICTATION_LANGUAGES, VOICE_BUTTONS, VOICE_ENGINES } from "./settings-model.ts";
 import { CHAT_FONT_MAX, CHAT_FONT_MIN, QUICK_REPLIES_MAX, QUICK_REPLY_MAX_CHARS, sanitizeSettings } from "./settings-sanitize.ts";
-import { applyToDocument, KEY_BAR_REVISION_STORAGE_KEY, KEY_BAR_STORAGE_KEY, loadSettings, pcLoadOn, saveBootRows, saveSettings, secretFieldOn, TERMINAL_SECRET_FIELD_STORAGE_KEY, WORKING_STYLE_STORAGE_KEY } from "./settings.ts";
+import { applyToDocument, KEY_BAR_REVISION_STORAGE_KEY, KEY_BAR_STORAGE_KEY, loadSettings, pcLoadOn, PHONE_INBOX_STORAGE_KEY, phoneInboxOn, saveBootRows, saveSettings, secretFieldOn, TERMINAL_SECRET_FIELD_STORAGE_KEY, WORKING_STYLE_STORAGE_KEY } from "./settings.ts";
 import { WORKING_STYLES } from "./settings-model.ts";
 import { customRow, NO_CUSTOM_THEMES, readThemeFile, withTheme } from "./customThemes.ts";
 import { CUSTOM_ROWS_STORAGE_KEY, CUSTOM_THEMES_STORAGE_KEY } from "./themeBoot.ts";
@@ -378,6 +378,26 @@ describe("saved theme migration", () => {
     expect(loadSettings().pcLoad).toBeNull();
     records.set("ovis:pc-load", "not json");
     expect(loadSettings().pcLoad).toBeNull();
+  });
+
+  it("keeps the phone's agent inbox choice in its own key, out of an old tab's whole-record save, and unchosen until chosen", () => {
+    expect(loadSettings().phoneInbox).toBeNull();
+    for (const phoneInbox of [true, false]) {
+      saveSettings(sanitizeSettings({ phoneInbox }));
+      expect(records.get(PHONE_INBOX_STORAGE_KEY)).toBe(JSON.stringify(phoneInbox));
+      expect(JSON.parse(records.get(main) ?? "{}")).not.toHaveProperty("phoneInbox");
+      oldSaveSettings({ ...readOld(), terminalFontSize: 18 });
+      expect(loadSettings().phoneInbox).toBe(phoneInbox);
+      expect(loadSettings().terminalFontSize).toBe(18);
+    }
+    saveSettings({ ...loadSettings(), phoneInbox: null });
+    expect(records.get(PHONE_INBOX_STORAGE_KEY)).toBe("null");
+    expect(loadSettings().phoneInbox).toBeNull();
+    records.set(PHONE_INBOX_STORAGE_KEY, "\"true\"");
+    expect(loadSettings().phoneInbox).toBeNull();
+    records.delete(PHONE_INBOX_STORAGE_KEY);
+    putOld({ ...JSON.parse(records.get(main) ?? "{}"), phoneInbox: true });
+    expect(loadSettings().phoneInbox).toBeNull();
   });
 
   it("keeps the password field choice in its own key, unchosen until chosen: on with touch, off with a mouse", () => {
@@ -781,6 +801,19 @@ it("keeps the sidebar's hover peek off until this device turns it on, and keeps 
   expect(sanitizeSettings({ sidebarPeek: "true" }).sidebarPeek).toBe(false);
   expect(SETTING_SCOPE.sidebarPeek).toBe("device");
   expect(SHARED_SETTING_KEYS as readonly string[]).not.toContain("sidebarPeek");
+});
+
+it("keeps the phone's agent inbox off until this device turns it on, and keeps that choice its own", () => {
+  expect(DEFAULT_SETTINGS.phoneInbox).toBeNull();
+  expect(sanitizeSettings({}).phoneInbox).toBeNull();
+  for (const phoneInbox of ["true", 1, null]) expect(sanitizeSettings({ phoneInbox }).phoneInbox).toBeNull();
+  expect(sanitizeSettings({ phoneInbox: true }).phoneInbox).toBe(true);
+  expect(sanitizeSettings({ phoneInbox: false }).phoneInbox).toBe(false);
+  expect(phoneInboxOn({ phoneInbox: null })).toBe(false);
+  expect(phoneInboxOn({ phoneInbox: false })).toBe(false);
+  expect(phoneInboxOn({ phoneInbox: true })).toBe(true);
+  expect(SETTING_SCOPE.phoneInbox).toBe("device");
+  expect(SHARED_SETTING_KEYS as readonly string[]).not.toContain("phoneInbox");
 });
 
 it("keeps herdr's prefix keys off until this device turns them on, and keeps that choice its own", () => {

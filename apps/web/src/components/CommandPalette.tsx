@@ -4,7 +4,7 @@ import type { TelemetryAction } from "../../../../packages/protocol/telemetry.ts
 import { moveDestinations } from "../lib/layoutTargets.ts";
 import { useAppLayout, MachineContext, useMachineApi, useMachineId } from "../lib/machineContext.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { ArrowDownAZ, Bell, Columns2, CornerLeftUp, Folder, FolderInput, FolderOpen, FolderSearch, GitBranch, Globe, History, ListFilter, LoaderCircle, Maximize2, MessageSquarePlus, Minimize2, Monitor, PanelLeft, Pencil, Pin, Plus, Puzzle, RefreshCw, RotateCcw, Rows2, Settings, SunMoon, SwitchCamera, TextSearch, X } from "lucide-react";
+import { ArrowDownAZ, Bell, Columns2, CornerLeftUp, Folder, FolderInput, FolderOpen, FolderSearch, GitBranch, Globe, History, Inbox, ListFilter, LoaderCircle, Maximize2, MessageSquarePlus, Minimize2, Monitor, PanelLeft, Pencil, Pin, Plus, Puzzle, RefreshCw, RotateCcw, Rows2, Settings, SunMoon, SwitchCamera, TextSearch, X } from "lucide-react";
 
 import "./CommandPalette.css";
 
@@ -22,6 +22,7 @@ import { Ownership, runPluginActionToEnd } from "../lib/pluginRun.ts";
 import { modalOpenBesides, shortcutDisplayKeys, formatKeys, type ShortcutId } from "../lib/shortcuts.ts";
 import { useSettings } from "../lib/settings.ts";
 import { AgentMark } from "./AgentMark.tsx";
+import { OvisMark } from "./OvisMark.tsx";
 import { displayPaneTitle, StatusBadge } from "./SidebarParts.tsx";
 import { useSettingsPages } from "../lib/settingsPages.ts";
 import { folderName, taskTitle, unsaidLine } from "../lib/paneName.ts";
@@ -61,6 +62,7 @@ interface CommandPaletteProps {
   actions: AppActions;
   /** this device may only watch: the PCs refuse it their checkouts, so no branch is read (#2250) */
   watching?: boolean;
+  inboxMode?: boolean;
 }
 
 interface PaletteAction {
@@ -156,19 +158,19 @@ function ShortcutHint({ shortcutId }: { shortcutId?: ShortcutId | undefined }) {
 
 const PALETTE_ACTIONS: Partial<Record<string, TelemetryAction>> = {
   new: "new_workspace", "new-tab": "new_tab", "split-right": "split", "split-down": "split", "split-right-open": "split", "split-down-open": "split",
-  sidebar: "sidebar", settings: "settings", files: "files",
+  sidebar: "sidebar", "inbox-mode": "inbox", settings: "settings", files: "files",
 };
 
-export function countPaletteRow(actions: Pick<AppActions, "counted">, id: string): void {
-  const counted = paletteUse(id);
+export function countPaletteRow(actions: Pick<AppActions, "counted" | "inboxMode">, id: string): void {
+  const counted = paletteUse(id, actions.inboxMode?.on === true);
   if (counted) tally(() => actions.counted?.(counted, "palette"));
 }
 
-export function paletteUse(id: string): TelemetryAction | undefined {
-  return PALETTE_ACTIONS[id];
+export function paletteUse(id: string, inInbox: boolean): TelemetryAction | undefined {
+  return id === "inbox-mode" && inInbox ? undefined : PALETTE_ACTIONS[id];
 }
 
-export function CommandPalette({ open, initialQuery = "", onClose, machines: listed, onSelect, snapshot, online, selectedPaneId, view, actions, watching = false }: CommandPaletteProps) {
+export function CommandPalette({ open, initialQuery = "", onClose, machines: listed, onSelect, snapshot, online, selectedPaneId, view, actions, watching = false, inboxMode = false }: CommandPaletteProps) {
   const machines = useRosterMachines(listed, open);
   const t = useT();
   const { settings } = useSettings();
@@ -323,13 +325,13 @@ export function CommandPalette({ open, initialQuery = "", onClose, machines: lis
 
   const paletteActions = useMemo<PaletteAction[]>(() => [
     { id: "new", label: t("New workspace"), icon: MessageSquarePlus, shortcut: "new-session", run: actions.openNewSession },
-    ...(selectedPaneId !== null ? [{ id: "new-tab", label: t("New tab"), icon: Plus, shortcut: "new-tab", run: () => actions.openNewTab() }] satisfies PaletteAction[] : []),
+    ...(selectedPaneId !== null && !inboxMode ? [{ id: "new-tab", label: t("New tab"), icon: Plus, shortcut: "new-tab", run: () => actions.openNewTab() }] satisfies PaletteAction[] : []),
     ...(worktreeHere ? [
       { id: "new-worktree", label: t("New worktree"), icon: GitBranch, run: () => actions.openWorktree?.("create") },
       { id: "open-worktree", label: t("Open worktree…"), icon: FolderOpen, run: () => actions.openWorktree?.("open") },
     ] satisfies PaletteAction[] : []),
     ...(historyHere ? [{ id: "session-history", label: t("Earlier sessions…"), icon: History, run: () => actions.openSessionHistory() }] satisfies PaletteAction[] : []),
-    ...(selectedPaneId !== null && tabShown && renameOffered ? [{ id: "rename-tab", label: t("Rename tab"), icon: Pencil, shortcut: "rename-tab", run: actions.renameTab }] satisfies PaletteAction[] : []),
+    ...(selectedPaneId !== null && tabShown && renameOffered && !inboxMode ? [{ id: "rename-tab", label: t("Rename tab"), icon: Pencil, shortcut: "rename-tab", run: actions.renameTab }] satisfies PaletteAction[] : []),
     // herdr's prefix+v and prefix+-: the new pane is opened here only when asked, as herdr's --focus
     ...(splitPane ? [
       { id: "split-right", label: t("Split pane right"), icon: Columns2, shortcut: "split-right", run: () => splitPane("right") },
@@ -342,9 +344,12 @@ export function CommandPalette({ open, initialQuery = "", onClose, machines: lis
     ...(actions.closeTab && !overDialog ? [{ id: "close-tab", label: t("Close tab"), icon: X, shortcut: "close-tab" as const, run: () => { if (!modalOpenBesides(surface.current)) actions.closeTab?.(); } }] : []),
     { id: "view", label: t(view === "chat" ? "Switch to terminal" : "Switch to chat"), icon: SwitchCamera, shortcut: "toggle-view", run: () => actions.toggleView("palette") },
     ...(actions.searchConversation ? [{ id: "search-conversation", label: t("Search conversation"), icon: TextSearch, run: actions.searchConversation }] : []),
-    { id: "sidebar", label: t("Toggle sidebar"), icon: PanelLeft, shortcut: "toggle-sidebar", run: actions.toggleSidebar },
-    { id: "filter-sidebar", label: t("Filter workspaces and agents"), icon: ListFilter, run: actions.openSidebarFilter },
-    ...(sortWorkspaces !== null ? [{ id: "sort-workspaces", label: t("Sort workspaces by name"), icon: ArrowDownAZ, run: () => sortWorkspaces(machineId) }] satisfies PaletteAction[] : []),
+    ...(inboxMode ? [] : [
+      { id: "sidebar", label: t("Toggle sidebar"), icon: PanelLeft, shortcut: "toggle-sidebar", run: actions.toggleSidebar },
+      { id: "filter-sidebar", label: t("Filter workspaces and agents"), icon: ListFilter, run: actions.openSidebarFilter },
+      ...(sortWorkspaces !== null ? [{ id: "sort-workspaces", label: t("Sort workspaces by name"), icon: ArrowDownAZ, run: () => sortWorkspaces(machineId) }] satisfies PaletteAction[] : []),
+    ] satisfies PaletteAction[]),
+    ...(actions.inboxMode ? [{ id: "inbox-mode", label: t(actions.inboxMode.on ? "Back to Ovis" : "Open agent inbox"), icon: actions.inboxMode.on ? OvisMark : Inbox, run: actions.inboxMode.go }] satisfies PaletteAction[] : []),
     { id: "theme", label: t("Toggle theme"), icon: SunMoon, run: actions.toggleTheme },
     { id: "settings", label: t("Settings"), icon: Settings, shortcut: "settings", run: actions.openSettings },
     { id: "add-pc", label: t("Add PC"), icon: Monitor, run: () => actions.openAddPc() },
@@ -354,7 +359,7 @@ export function CommandPalette({ open, initialQuery = "", onClose, machines: lis
     ...(online ? [{ id: "browse-folders", label: t("Browse folders"), icon: FolderSearch, keepOpen: true, run: () => browseTo(browseStart ?? home ?? "~") }] : []),
     ...(actions.openLocalPage ? [{ id: "local-page", label: t("Open a page on this PC…"), icon: Globe, keepOpen: true, run: () => { setQuery("localhost:"); setFilter("all"); setSelection(NO_SELECTION); inputRef.current?.focus(); } }] : []),
     { id: "refresh", label: t("Refresh"), icon: RefreshCw, run: actions.refresh },
-  ], [actions, overDialog, surface, splitPane, zoomPane, tabPanes, zoom, view, t, selectedPaneId, tabShown, renameOffered, worktreeHere, historyHere, sortWorkspaces, machineId, online, browseTo, browseStart, home]);
+  ], [actions, overDialog, surface, splitPane, zoomPane, tabPanes, zoom, view, t, selectedPaneId, inboxMode, tabShown, renameOffered, worktreeHere, historyHere, sortWorkspaces, machineId, online, browseTo, browseStart, home]);
 
   const settingsActions = useMemo(() => {
     const icons = new Map(settingsPages.map(({ id, icon }) => [id, icon]));

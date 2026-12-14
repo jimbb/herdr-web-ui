@@ -12,7 +12,7 @@ import { GhosttyVt } from "./lib/ghostty/vt.ts";
 import { holdIntervals, openPage, type Page } from "./lib/page.fixture.ts";
 import { CRAMPED_QUERY } from "./lib/paneCanvas.ts";
 import { NO_ROSTER_MS } from "./lib/relay/pcHub.ts";
-import { SettingsProvider } from "./lib/settings.ts";
+import { PHONE_INBOX_STORAGE_KEY, SettingsProvider } from "./lib/settings.ts";
 import { SHEET_QUERY } from "./lib/sheets.ts";
 import { storeSelection } from "./lib/useSplitView.ts";
 
@@ -38,6 +38,7 @@ async function withNarrowHeader(check: (page: Page, dismissKeyboard: () => Promi
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   };
   const { window } = page;
+  window.localStorage.setItem(PHONE_INBOX_STORAGE_KEY, "false");
   const cramped = Object.assign(new EventTarget(), { matches: true });
   const matchMedia = (query: string) => query === CRAMPED_QUERY ? cramped : Object.assign(new EventTarget(), { matches: query === SHEET_QUERY });
   if (desktop) window.happyDOM.setViewport({ width: 390, height: 844 });

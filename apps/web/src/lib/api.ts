@@ -6,7 +6,7 @@ import type { MovePlanResponse } from "../../../../packages/protocol/runtime-mov
 import { parseSystemReport } from "./systemReport.ts";
 import { otherPcServer } from "./relay/otherPcs.ts";
 import { LOCAL_MACHINE, machinePath } from "../../../../packages/protocol/machines.ts";
-import type { ConversationResponse, InteractivePrompt, DeviceKind, PaneDirection, PaneReadResult, SlashCommand, SplitPaneDirection } from "../../../../packages/protocol/protocol.ts";
+import type { ConversationResponse, InteractivePrompt, DeviceKind, PaneDirection, PaneReadResult, PaneSummaries, SlashCommand, SplitPaneDirection } from "../../../../packages/protocol/protocol.ts";
 import type { TelemetryChange, TelemetryStatus } from "../../../../packages/protocol/telemetry.ts";
 import { MAX_ATTACHMENT_BYTES } from "../../../../packages/protocol/attachments.ts";
 import { uploadableImage } from "./composerImageMime.ts";
@@ -15,7 +15,7 @@ import { chatReadDeadlineMs, withChatReadDeadline } from "./chatReadDeadline.ts"
 import { movingHerdrFocus } from "./followFocus.ts";
 import { observeWaitingClock, waitingKey } from "./sentWaiting.ts";
 import { host } from "./host.ts";
-import { ApiError, conversationUrl, type ConversationPage } from "@ovis/sdk/host";
+import { ApiError, conversationUrl, routeMissing, type ConversationPage } from "@ovis/sdk/host";
 
 export const { getJson, postJson, sendJson, errorFrom } = host.http;
 
@@ -380,6 +380,22 @@ export async function fetchPanePrompt(paneId: string, machineId = "local"): Prom
 
 export function fetchPanePromptState(paneId: string, machineId = "local", signal?: AbortSignal) {
   return withChatReadDeadline((bounded) => host.panes.fetchPanePromptState(paneId, machineId, bounded), chatReadDeadlineMs(machineId), signal);
+}
+
+/** How long a summary request may take: the PC answers within PANE_SUMMARY_DEADLINE_MS, the rest is the way there and back. */
+export const SUMMARY_REQUEST_MS = 8_000;
+
+export async function fetchPaneSummaries(machineId: string, paneIds: readonly string[]): Promise<PaneSummaries | null> {
+  const query = new URLSearchParams(paneIds.map((paneId) => ["pane_id", paneId]));
+  const bounded = new AbortController();
+  const timer = setTimeout(() => bounded.abort(), SUMMARY_REQUEST_MS);
+  try { return await getJson<PaneSummaries>(machinePath(machineId, `pane/summary?${query.toString()}`), { signal: bounded.signal }); }
+  catch (error) {
+    if (!routeMissing(error)) throw error;
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function splitPane(paneId: string, direction: SplitPaneDirection, focus = false, machineId = "local") {

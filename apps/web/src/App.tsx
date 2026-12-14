@@ -1,7 +1,7 @@
 import { RosterContext, useRosterMachines } from "./lib/rosterStore.ts";
 import { PagePcs } from "./components/PagePcs.tsx";
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Bell, CircleHelp, FolderOpen, Link, PanelsTopLeft, Search, TextSearch } from "lucide-react";
+import { Bell, CircleHelp, Ellipsis, FolderOpen, Inbox, Link, PanelsTopLeft, Search, Settings as SettingsGlyph, TextSearch } from "lucide-react";
 
 import type { HerdrPane, PaneDirection } from "../../../packages/protocol/protocol.ts";
 import { authenticate, declinePendingKey, movePaneBeside, shareSeen, swapPaneWith } from "./lib/api.ts";
@@ -41,8 +41,9 @@ import { machineTitle } from "./lib/relay/otherPcs.ts";
 import { machineLogoutWarning } from "./components/MachineLogoutMark.tsx";
 import { SidebarResizer } from "./components/SidebarResizer.tsx";
 import { SidebarRail } from "./components/SidebarRail.tsx";
+import { LensToggle } from "./components/LensToggle.tsx";
 import { BackgroundAgentAnnouncer } from "./components/BackgroundAgentAnnouncer.tsx";
-import { type PanePresence, SidebarActivityProvider, useSidebarActivityState } from "./lib/sidebarActivity.tsx";
+import { type PanePresence, type SidebarActivity, SidebarActivityProvider, useSidebarActivity, useSidebarActivityState } from "./lib/sidebarActivity.tsx";
 import { useAgentStateStamping } from "./lib/useAgentStateSince.ts";
 import { FilePanelResizer } from "./components/FilePanelResizer.tsx";
 import { type RowMenuItem } from "./components/RowMenu.tsx";
@@ -55,16 +56,16 @@ import { usePairedNotices } from "./lib/usePairedNotices.ts";
 import { takeAuthTokenFromUrl } from "./lib/authLink.ts";
 import { rosterPanes } from "./lib/dagPane.ts";
 import { lastViewedPane, rememberViewedPane } from "./lib/lastViewedPane.ts";
-import { movedSidebarPins } from "./lib/sidebarPins.ts";
+import { movedSidebarPins, sidebarPinKey } from "./lib/sidebarPins.ts";
 import { movedAgentGroup } from "./lib/namedAgentGroups.ts";
 import { ReorderContext } from "./lib/machineContext.tsx";
-import { pcLoadOn, shownSidebarLists, useSettings } from "./lib/settings.ts";
+import { pcLoadOn, phoneInboxOn, shownSidebarLists, useSettings } from "./lib/settings.ts";
 import { usePaneLocked } from "./lib/paneLocks.ts";
 import { useHiddenMachines, useShownMachines } from "./lib/hiddenMachines.ts";
 import { formatKeys, shortcutDisplayKeys, useShortcuts } from "./lib/shortcuts.ts";
 import { useHerdrPrefixKeys } from "./lib/herdrKeys.ts";
 import { useMediaQuery } from "./lib/useMediaQuery.ts";
-import { CRAMPED_QUERY, tabRowHidden, withoutTabTwins } from "./lib/paneCanvas.ts";
+import { CRAMPED_QUERY, soloPane, tabRowHidden, withoutTabTwins } from "./lib/paneCanvas.ts";
 import { useTabSheet } from "./lib/useTabSheet.ts";
 import type { PaneView, PaneControls } from "./lib/actions.ts";
 import { removePushSubscription } from "./lib/push.ts";
@@ -115,7 +116,7 @@ import { connectionWord, useHeaderConnection } from "./lib/headerConnection.ts";
 import { useRestoreHeld } from "./lib/pageRestore.ts";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { PcLoadStatus } from "./components/MachineStats.tsx";
-import { SessionSummaryContext, type SessionSummary, nextWaitingTarget, pageTitle, sessionCountsAcross, setIconBadge, tabPosition, useDrawerDialog, useWaitingRosters } from "./lib/headerSessions.ts";
+import { SessionSummaryContext, type SessionSummary, nextWaitingTarget, pageTitle, sessionCountsAcross, setIconBadge, tabPosition, useDrawerDialog, useWaitingRosters, waitingElsewhere, waitingTargets } from "./lib/headerSessions.ts";
 import { carryMovedPane, movedView } from "./lib/paneMove.ts";
 import { useScreenWakeLock } from "./lib/wakeLock.ts";
 import { useSidebarLayout } from "./lib/useSidebarLayout.ts";
@@ -130,36 +131,66 @@ import { PanePressContext } from "./lib/paneSubmitContext.ts";
 import { CrashProbe, RegionCrash } from "./components/AppCrash.tsx";
 import { RenderBoundary } from "./components/RenderBoundary.tsx";
 import { usePaneLens, usePaneLensState, usePaneViewPicks } from "./lib/usePaneLens.ts";
-import { useShownCount } from "./lib/usageCounters.ts";
+import { useCountedInboxWays, useShownCount } from "./lib/usageCounters.ts";
 import { moreFilesRun } from "./lib/appCounting.ts";
 import { useSplitLayout, useSplitRecheck, useSplitState } from "./lib/useSplitView.ts";
 import { linkSelects, useLinkLanding, useMachineGone, useNotificationTargets, useSelectedLayout, useSelectedMachine, useSelectedPane, useSelectionMark, useSelectionState, useSelectPane, useSelectTarget } from "./lib/useSelection.ts";
 import { useAddressBar } from "./lib/useAddressBar.ts";
+import { useInbox, useInboxShell, wayInOpensThread } from "./lib/useInbox.ts";
+import { inboxOrder } from "./lib/agentInbox.ts";
+import { layoutCells } from "./lib/layoutMap.ts";
+import { pageStartsInInbox, useInboxMode } from "./lib/inboxMode.ts";
+import { useKeptPaneBoxes } from "./lib/coveredPane.ts";
+import { InboxList, type InboxListProps } from "./components/InboxList.tsx";
+import { InboxConnecting, ThreadTop, type ThreadProps } from "./components/InboxMode.tsx";
+import { InboxRail, type InboxRailProps } from "./components/InboxRail.tsx";
+import { OvisMark } from "./components/OvisMark.tsx";
 import { sessionMenuLines, sizeWords, useSessionStats, workedWords } from "./lib/sessionStats.ts";
 import { LazyFilesHost, LazySurface } from "./components/LazySurface.tsx";
 import { FapThreadView, FilesDialog, SettingsDialog, SetupGuide } from "./components/lazySurfaces.ts";
 import { FileViewer } from "./components/lazyViewers.ts";
 import { readFapLink, stripFapParams, writeFapParams, type FapSurfaceLink } from "./lib/fapSurface.ts";
 
-import { AppHeader, AppStarting } from "./AppHeader.tsx";
+import { AppHeader, AppStarting, HeaderNote } from "./AppHeader.tsx";
 import { AppPaneSlots } from "./AppPaneSlots.tsx";
 import { AppDialogs } from "./AppDialogs.tsx";
 import { useAppActions } from "./lib/useAppActions.ts";
 const APP_TITLE = "Ovis";
 
-function RosterActivity({ listed, shown, selectedMachineId, selectedPaneId, presentedPaneId, panePresence, onOpen, children }: {
+// the agent inbox's list and thread read the activity this provides, as the sidebar does
+function ActivityInboxList(props: Omit<InboxListProps, "activity">) {
+  return <InboxList {...props} activity={useSidebarActivity()} />;
+}
+function ActivityThreadTop({ thread, ...props }: { thread: Omit<ThreadProps, "activity"> | null; note: ReactNode; controls: ReactNode }) {
+  const activity = useSidebarActivity();
+  return <ThreadTop {...props} thread={thread === null ? null : { ...thread, activity }} />;
+}
+function SummaryInboxRail({ onOpen, ...props }: Omit<InboxRailProps, "waiting"> & { onOpen: (machineId: string, paneId: string) => void }) {
+  return <SessionSummaryContext.Consumer>{({ rail }) => {
+    const next = rail?.next ?? null;
+    return <InboxRail {...props} waiting={next !== null ? { count: rail?.count ?? 0, open: () => onOpen(next.machineId, next.paneId) } : null} />;
+  }}</SessionSummaryContext.Consumer>;
+}
+
+function RosterActivity({ listed, shown, selectedMachineId, selectedPaneId, presentedPaneId, panePresence, onOpen, listShown = false, activityRef, children }: {
   listed: Machine[]; shown: Machine[]; selectedMachineId: string; selectedPaneId: string | null; presentedPaneId: string | null;
-  panePresence: () => PanePresence; onOpen: (machineId: string, paneId: string) => void; children: ReactNode;
+  panePresence: () => PanePresence; onOpen: (machineId: string, paneId: string) => void;
+  /** the agent inbox's list is shown over the pane: the page is named Ovis, and the rail counts from no thread */
+  listShown?: boolean;
+  /** where App's ways into the inbox read the activity they place the open pane's row by */
+  activityRef?: { current: SidebarActivity | null };
+  children: ReactNode;
 }) {
   const machines = useRosterMachines(listed);
   const sidebarMachines = useRosterMachines(shown);
   const activity = useSidebarActivityState(machines, selectedMachineId, presentedPaneId, panePresence, shareSeen);
   useAgentStateStamping(machines, activity);
+  if (activityRef) activityRef.current = activity;
 
   const machine = machines.find((m) => m.id === selectedMachineId);
   const pane = machine?.snapshot?.panes.find((p) => p.pane_id === selectedPaneId);
   const title = pane ? displayPaneTitle(pane) : null;
-  const tabTitle = pane ? tabPaneTitle(pane) : null;
+  const tabTitle = pane && !listShown ? tabPaneTitle(pane) : null;
   const workspace = machine?.snapshot?.workspaces.find((w) => w.workspace_id === pane?.workspace_id)?.label ?? pane?.workspace_id;
   const name = machineTitle(machine, selectedMachineId);
   const waitingRosters = useWaitingRosters(sidebarMachines, machine, activity.status);
@@ -178,12 +209,20 @@ function RosterActivity({ listed, shown, selectedMachineId, selectedPaneId, pres
   const nextWaiting = nextWaitingTarget(waitingRosters, { machineId: selectedMachineId, paneId: selectedPaneId });
   const nextMachine = nextWaiting?.machineId;
   const nextPane = nextWaiting?.paneId;
+  const elsewhere = waitingElsewhere(waitingRosters, { machineId: selectedMachineId, paneId: selectedPaneId });
+  const railFrom = { machineId: selectedMachineId, paneId: listShown ? null : selectedPaneId };
+  const railNext = nextWaitingTarget(waitingRosters, railFrom);
+  const railCount = waitingTargets(waitingRosters, railFrom);
+  const railMachine = railNext?.machineId;
+  const railPane = railNext?.paneId;
   const summary = useMemo(() => ({
     title,
     crumb: title !== null && workspace !== undefined ? headerCrumb({ machine: name, machineCount: machines.length, workspace, title, cwd: pane?.cwd }) : null,
     waiting: sessionTally.waiting,
     openNext: nextMachine !== undefined && nextPane !== undefined ? () => onOpen(nextMachine, nextPane) : null,
-  }), [title, workspace, name, machines.length, pane?.cwd, sessionTally.waiting, nextMachine, nextPane, onOpen]);
+    elsewhere,
+    rail: { count: railCount, next: railMachine !== undefined && railPane !== undefined ? { machineId: railMachine, paneId: railPane } : null },
+  }), [title, workspace, name, machines.length, pane?.cwd, sessionTally.waiting, nextMachine, nextPane, onOpen, elsewhere, railCount, railMachine, railPane]);
   return <SidebarActivityProvider value={activity}><SessionSummaryContext.Provider value={summary}>
     <BackgroundAgentAnnouncer machines={sidebarMachines} openMachineId={selectedMachineId} openPaneId={presentedPaneId} />
     {children}
@@ -295,12 +334,16 @@ export function App() {
   const desktopUpdate = useDesktopUpdate();
   const { selectedPaneId, setSelectedPaneId, notificationViewTarget, setNotificationViewTarget, terminalPeek, setTerminalPeek, endPeek, pendingLink, linkLanded, setLinkLanded, rosterSeq, linkSince, selectionSince, rosterTick, setRosterTick, linkTick, setLinkTick } = useSelectionState({ initialLink });
   const { otherRecheck, otherRosterTick, setOtherRosterTick } = useSplitRecheck();
-  const { rosterIn, pendingFile, selectionHint, setHeaderNote, note, autoSelected, setAutoSelected } = useLinkLanding({ initialLink, otherRecheck, setOtherRosterTick, pendingLink, rosterSeq, setRosterTick, linkLanded, t });
-  const { drawerOpen, setDrawerOpen, drawerOpenRef, toggleDrawerByButton, secondTapOfOpening, wideScreen, sidebarCollapsed, setSidebarCollapsed, sidebarWidth, setSidebarWidth, filePanelAvailable, filePanelWidth, setFilePanelWidth, sidebarFilterRequest, openSidebarFilter } = useSidebarLayout({ initialLink });
+  const { rosterIn, pendingFile, selectionHint, headerNote, setHeaderNote, note: linkNote, autoSelected, setAutoSelected } = useLinkLanding({ initialLink, otherRecheck, setOtherRosterTick, pendingLink, rosterSeq, setRosterTick, linkLanded, t });
+  const inboxMode = useInboxMode({ startsIn: () => pageStartsInInbox(phoneInboxOn(settings), window.matchMedia?.(SHEET_QUERY).matches === true, initialLink) });
+  const { drawerOpen, setDrawerOpen, drawerOpenRef, toggleDrawerByButton, secondTapOfOpening, wideScreen, sidebarCollapsed, setSidebarCollapsed, sidebarWidth, setSidebarWidth, filePanelAvailable, filePanelWidth, setFilePanelWidth, sidebarFilterRequest, openSidebarFilter } = useSidebarLayout({ initialLink, drawerBlocked: inboxMode.drawerBlocked });
+  const inbox = useInbox({ on: inboxMode.on, initialLink, drawerOpenRef });
+  const note = headerNote === "pane-closed" && inboxMode.on ? t("That link's chat is closed") : linkNote;
   const { peeking: sidebarPeeking, sidebarRef: peekSidebarRef, toggleRef: peekToggleRef, toggleHandlers: peekToggleHandlers, sidebarHandlers: peekSidebarHandlers } = useSidebarPeek(settings.sidebarPeek && wideScreen && sidebarCollapsed);
   const { selectionRef, movingPanes } = useSelectionMark({ selectedMachineId, selectedPaneId });
   const { lens, setLens, viewPicks, setViewPicks } = usePaneLensState();
   const { split, setSplit, soloSlot, endSplit, splitRef, splitShownRef, lastKeyAtRef, paneDragging, setPaneDragging, gridDrop, gridDropRef, showGridDrop, hideDropTarget, clearDropPreview, paneAreaRef, tabDrag, draggedPaneRef, markSwap, markMove } = useSplitState();
+  useKeptPaneBoxes(paneAreaRef, inbox.shown);
   const { paletteOpen, paletteQuery, openPalette, setPaletteOpen } = useCommandPalette();
   const paneControls = useRef<PaneControls | null>(null);
   const [findRequest, setFindRequest] = useState<{ paneId: string | null; serial: number }>({ paneId: null, serial: 0 });
@@ -315,7 +358,7 @@ export function App() {
   const addPcTo = addPcExit({ nativeApp: inNativeApp(), relayShell: shellMode() === "relay", pathname: window.location.pathname });
   const paneActionsRef = useRef<PaneActions | null>(null);
   const paneLocked = usePaneLocked(selectedMachineId);
-  const { filesOpen, setFilesOpen, filesDocked, filesCovered, revealFiles, viewing, openFile, closeFile, leaveFile, restoreFile, fileFromPop, forgetLeftFiles, diffViewing, openDiff, closeDiff, releaseDiff, presentation, fileDocked, webPage, closeWebPage, openWebPage, openDiffFile, reportFileKind, toggleFilePresentation, viewFile, canReopenPanel, reopenClosedPanel } = useFilePanels({ settings, filePanelAvailable, selectedPaneId, selectedMachineId });
+  const { filesOpen, setFilesOpen, filesDocked, filesCovered, revealFiles, viewing, openFile, closeFile, leaveFile, restoreFile, fileFromPop, forgetLeftFiles, diffViewing, openDiff, closeDiff, releaseDiff, presentation, fileDocked, webPage, closeWebPage, openWebPage, openDiffFile, reportFileKind, toggleFilePresentation, viewFile, canReopenPanel, reopenClosedPanel, hideFile } = useFilePanels({ settings, filePanelAvailable, selectedPaneId, selectedMachineId });
   // a diff's line notes go to its own pane: none while this window only watches that pane
   const diffPaneObserving = usePaneObserving(diffViewing?.paneId ? paneStorageId(diffViewing.machineId, diffViewing.paneId) : null);
   const { settingsOpen, setSettingsOpen, settingsLinkPage, setSettingsLinkPage, settingsLinkSection, setSettingsLinkSection, settingsPage, settingsSection, setSettingsSection, closeSettings, closeSettingsForLanding, onSettingsPage } = useSettingsDialog(initialLink);
@@ -348,9 +391,9 @@ export function App() {
     await Promise.all([readBridgeHealth(), readLocalHealth()]);
   }, []);
   usePairFromAddress({ locked, pairCode, auth, consumePairCode, onPaired, loadHealth });
-  const { ledger, recovery, reorderCoordinator, load, afterTabCreate, scheduleRefetch, onRosterStream } = useRosterLoader({ locked, healthFailing: localFreshness === "unknown" || localFreshness === "unavailable", rosterIn, setMachines, setMachineRosterLoaded, setError, setCarrierLost, setLocked, loadHealth, lockedRef, refetchTimer });
+  const { ledger, recovery, reorderCoordinator, load, afterTabCreate, scheduleRefetch, onRosterStream, rosterConnection } = useRosterLoader({ locked, healthFailing: localFreshness === "unknown" || localFreshness === "unavailable", rosterIn, setMachines, setMachineRosterLoaded, setError, setCarrierLost, setLocked, loadHealth, lockedRef, refetchTimer });
 
-  const { dropIn, chime, onRoster, onPaneStatus, onPaneExited, onTerminalsLost } = useAlertSignals({ settings, selectionRef, drawerOpenRef, splitRef, splitShownRef, machinesRef, alertsRef, alertsOnRef, pushOnRef, statusRef, turnStartRef, lastTurnRef, alertSoundRef });
+  const { dropIn, chime, onRoster, onPaneStatus, onPaneExited, onTerminalsLost } = useAlertSignals({ settings, selectionRef, drawerOpenRef: inbox.coveredRef, splitRef, splitShownRef, machinesRef, alertsRef, alertsOnRef, pushOnRef, statusRef, turnStartRef, lastTurnRef, alertSoundRef });
 
   // herdr moved a pane under a new ID, from anywhere (the server's pane-moved): followPaneMove below, called at the event
   useRosterEvents({ onPaneMoved: (machineId, from, to) => followPaneMove(machineId, from, to), machineSessions, locked, onRosterStream, receivePreferencesRef, ledger, recovery, onRoster, reorderCoordinator, setMachines, rosterIn, setMachineRosterLoaded, machinesRef, onPaneStatus, onPaneExited, onTerminalsLost, followFocusRef, selectionRef, splitShownRef, splitRef, pendingLink, selectionHint, setSelectedPaneId, setNotificationViewTarget, setTerminalPeek, setAutoSelected, scheduleRefetch, preferencesResubscribedRef, preferencesDisconnectedRef, preferencesClosedRef, dropIn, chime, setPairedNotices, setRelayPairings, setRemotePairings, setRemovedNotices, setPendingKeys, getTakeNotificationTargetRef: () => takeNotificationTargetRef });
@@ -384,10 +427,40 @@ export function App() {
     }} />
     : null;
   const desktopPcMode = desktop ? desktopDrive || (locked === false && auth?.role !== "watch" ? "links" : false) : undefined;
+  const inMode = inboxMode.on && !guideShown;
   const pcSettingsShown = settingsOpen && settingsPage === "environments";
-  const pcListShown = pcSettingsShown || (wideScreen ? !sidebarCollapsed : drawerOpen);
+  // the sign stream belongs to the window, not the sidebar that Inbox can unmount
+  const pcListShown = pcSettingsShown || (!inMode && (wideScreen ? !sidebarCollapsed : drawerOpen));
+  inboxMode.drawerBlocked.current = inMode;
+  // where App's ways into the inbox read the activity that places the open pane's row (RosterActivity)
+  const activityRef = useRef<SidebarActivity | null>(null);
+  const { leave: leaveModeShell } = inboxMode;
+  const { enterInbox: enterInboxShell, returnTo } = useInboxShell({ inMode, shown: inbox.shown, show: inbox.show,
+    open: () => {
+      if (selectedPaneId === null) return;
+      activateSlotOf({ machineId: selectedMachineId, paneId: selectedPaneId });
+      selectTarget(selectedMachineId, selectedPaneId, "chat");
+    }, enter: inboxMode.enter, setDrawerOpen, hideFile, selectedPaneId, linkLanded, wide: wideScreen,
+    here: () => {
+      if (selectedPaneId === null || !linkLanded) return null;
+      const layout = snapshot?.layouts.find((item) => item.tab_id === selectedPane?.tab_id) ?? null;
+      const cells = layout ? layoutCells(layout).map((cell) => cell.paneId) : [selectedPaneId];
+      const activity = activityRef.current;
+      return wayInOpensThread({
+        hasRow: activity !== null && inboxOrder(sidebarMachines, activity).some((row) => row.machine.id === selectedMachineId && row.entry.pane.pane_id === selectedPaneId),
+        view, peek: terminalPeek !== null && terminalPeek.machineId === selectedMachineId && terminalPeek.paneId === selectedPaneId,
+        drawnPanes: soloPane(layout, cells, selectedPaneId, !wideScreen) === null ? cells.length : 1, splitShown: splitOn,
+      }) ? sidebarPinKey(selectedMachineId, selectedPaneId) : null;
+    },
+    thread: inMode && !inbox.shown && selectedPaneId !== null && linkLanded ? sidebarPinKey(selectedMachineId, selectedPaneId) : null,
+    focusInput: () => paneControls.current?.focusInput() });
+  const modeOffered = !guideShown;
+  // the sidebar's foot, with its Inbox beside the gear, is on screen: More need not offer the way in too
+  const footShown = modeOffered && wideScreen && !sidebarCollapsed && !inMode;
   // a phone's open drawer: the header's toggle is the Ovis mark, and its title the PC and workspace
-  const drawerHead = !wideScreen && drawerOpen;
+  const drawerHead = !wideScreen && drawerOpen && !inMode;
+  const { enter: enterInbox, leave: leaveMode } = useCountedInboxWays(enterInboxShell, leaveModeShell);
+  useShownCount("inbox", modeOffered, LOCAL_MACHINE);
 
 
   const unlock = useCallback(() => {
@@ -431,12 +504,13 @@ export function App() {
     if (reload) window.location.reload();
   }, [auth?.via, clearPendingKeys, loadHealth, t]);
 
-  const { selectedMachineRef, selectTarget, selectTargetRef, picks } = useSelectTarget({ selectedMachineId, setConnected, setConnectedBefore, setSelectedMachineId, setSelectedPaneId, setAutoSelected, setDrawerOpen, setOutputStopped, setNotificationViewTarget, setTerminalPeek, pendingLink, pendingFile, setLinkLanded, selectionHint, selectionSince, rosterSeq, snapshot, selectedMachine, selectedPaneId, setHeaderNote, linkTick, movingPanes, onPick: () => { setupGuide.stepAside(); } });
+  const { selectedMachineRef, selectTarget, selectTargetRef, picks } = useSelectTarget({ selectedMachineId, setConnected, setConnectedBefore, setSelectedMachineId, setSelectedPaneId, setAutoSelected, setDrawerOpen, setOutputStopped, setNotificationViewTarget, setTerminalPeek, pendingLink, pendingFile, setLinkLanded, selectionHint, selectionSince, rosterSeq, snapshot, selectedMachine, selectedPaneId, setHeaderNote, linkTick, movingPanes, onPick: (paneId) => { setupGuide.stepAside(); if (paneId !== null) inbox.leave(); },
+    onLinkMiss: () => { if (inbox.enabled) inbox.show(); } });
 
   const { selectPane } = useSelectPane({ pendingLink, pendingFile, setLinkLanded, selectionHint, selectedPaneId, setSelectedPaneId, setNotificationViewTarget, setTerminalPeek, setAutoSelected, setDrawerOpen, setHeaderNote, onPick: (id, leaves) => {
     if (fapOpenRef.current) closeFapSurface();
     if (leaves) startPaneTiming(paneStorageId(selectedMachineId, id));
-    picks.current += 1; setupGuide.stepAside();
+    picks.current += 1; setupGuide.stepAside(); inbox.leave();
   } });
 
   const layoutRefused = useLayoutRefused(setLayoutNotice, t);
@@ -473,15 +547,17 @@ export function App() {
     const view = movedView(selectionRef.current, splitRef.current, machineId, from, to);
     if (view.split !== null) setSplit(view.split);
     if (view.selection === null) return;
+    const listed = inbox.shownRef.current;
     // the shown pane moved, not picked: its note stays
     selectTargetRef.current(machineId, view.selection, undefined, true);
+    if (listed) inbox.show();
   };
-  const { takeNotificationTargetRef } = useNotificationTargets({ machinesRef, selectTargetRef, selectionHint, pendingLink, pendingFile, setLinkLanded, linkSince, rosterSeq, setLinkTick, load, onLanding: closeSettingsForLanding });
+  const { takeNotificationTargetRef } = useNotificationTargets({ machinesRef, selectTargetRef, selectionHint, pendingLink, pendingFile, setLinkLanded, linkSince, rosterSeq, setLinkTick, load, onLinkWait: () => inbox.leave(), onLanding: closeSettingsForLanding });
 
 
   const { selectedPane } = useSelectedPane({ store, selectedMachineId, snapshot, selectedPaneId });
-  useScreenWakeLock(settings.keepScreenOn && locked === false && selectedPane !== null);
-  const { selectedWorkspace, presentedPaneId } = useSelectedLayout({ selectedPane, snapshot, drawerOpen, selectedMachineId, selectedPaneId, setSelectedPaneId, setAutoSelected });
+  useScreenWakeLock(settings.keepScreenOn && locked === false && selectedPane !== null && !inbox.shown);
+  const { selectedWorkspace, presentedPaneId } = useSelectedLayout({ selectedPane, snapshot, drawerOpen: drawerOpen || inbox.shown, selectedMachineId, selectedPaneId, setSelectedPaneId, setAutoSelected });
   const tabStripMounted = selectedPane !== null && selectedWorkspace !== null;
   const targetHerdr = selectedMachineId === "local" ? health?.herdr : selectedMachine?.herdr;
   const appLayout = appLayoutOf(targetHerdr);
@@ -517,18 +593,19 @@ export function App() {
   const panePresence = useCallback((): PanePresence => !(locked === false && linkLanded && pendingFile.current === null && pendingCreate.current === null
     && !drawerOpen && !settingsOpen && !newSessionOpen && !fapOpen
     && !(filesOpen && !filesDocked) && !machineDialog && !paletteOpen && !diffViewing && !(viewing && !fileDocked)
-    && !dialogCover && !paneCovered()) ? "covered"
+    && !dialogCover && !paneCovered() && !inbox.shown) ? "covered"
     : contentReady && paneContentPresented(contentKey) ? "front" : "loading",
-  [locked, linkLanded, drawerOpen, settingsOpen, newSessionOpen, fapOpen, filesOpen, filesDocked, machineDialog, paletteOpen, diffViewing, viewing, fileDocked, dialogCover, contentReady, contentKey]);
+  [locked, linkLanded, inbox.shown, drawerOpen, settingsOpen, newSessionOpen, fapOpen, filesOpen, filesDocked, machineDialog, paletteOpen, diffViewing, viewing, fileDocked, dialogCover, contentReady, contentKey]);
   const agentOf = (machineId: string, paneId: string) => machines.find((machine) => machine.id === machineId)?.snapshot?.panes.find((pane) => pane.pane_id === paneId)?.agent;
   const { pickView, setView } = usePaneViewPicks({ setViewPicks, setNotificationViewTarget, setTerminalPeek, setLens, setAutoSelected, selectedPaneId, selectedMachineId, view, agentOf });
   const { unsentFor, openUnsent, closeUnsent, recover } = useUnsentRecovery({ selectedMachineId, selectedPaneId, setView, pickView });
-  useShownCount("view_switch_header", selectedPane !== null, selectedMachineId);
+  useShownCount("view_switch_header", selectedPane !== null && !inbox.shown, selectedMachineId);
   usePhoneSheetBack(() => endPeek(), terminalPeek !== null, true);
 
-  const { splitOn, others, shownSlots, rects, follows, activateSlot, activateSlotOf, closeSlot, selectInSlot, dockSide, splitDragOn, paneDragOver, paneDragLeave, paneDrop, dividers, resizeDivider, gridPreview } = useSplitLayout({ machines, split, wideScreen, selectedPaneId, selectedPane, selectedMachineId, splitShownRef, health, machineRosterLoaded, endSplit, otherRecheck, otherRosterTick, setSplit, soloSlot, setConnected, setConnectedBefore, setSelectedMachineId, setSelectedPaneId, setAutoSelected, setOutputStopped, setHeaderNote, splitRef, selectPane, paneAreaRef, gridDrop, gridDropRef, clearDropPreview, tabDrag, showGridDrop, hideDropTarget, setPaneDragging, movingPanes, draggedPaneRef, markSwap, markMove, swapPanes, movePanes, followPaneMove, arrangeRefused: (machineId) => !appLayoutOn(machineId).arrange });
+  const { splitOn, others, shownSlots, rects, follows, activateSlot, activateSlotOf, closeSlot, selectInSlot, dockSide, splitDragOn, paneDragOver, paneDragLeave, paneDrop, dividers, resizeDivider, gridPreview } = useSplitLayout({ machines, split, wideScreen, selectedPaneId, selectedPane, selectedMachineId, splitShownRef, health, machineRosterLoaded, endSplit, otherRecheck, otherRosterTick, setSplit, soloSlot, setConnected, setConnectedBefore, setSelectedMachineId, setSelectedPaneId, setAutoSelected, setOutputStopped, setHeaderNote, splitRef, selectPane, paneAreaRef, gridDrop, gridDropRef, clearDropPreview, tabDrag, showGridDrop, hideDropTarget, setPaneDragging, movingPanes, draggedPaneRef, markSwap, markMove, swapPanes, movePanes, followPaneMove, arrangeRefused: (machineId) => !appLayoutOn(machineId).arrange, threadDrawn: inMode && !inbox.shown });
 
-  useAddressBar({ newSessionOpen, selectedPane, selectedPaneId, selectedWorkspace, viewing, selectedMachineId, leaveFile, restoreFile, fileFromPop, forgetLeftFiles, locked, machines, snapshot, linkLanded, view, settingsOpen, settingsPage, settingsLinkPage, settingsLinkSection, wideScreen, sidebarCollapsed, newTab, newFields, autoSelected, pendingFile, selectedMachine, openFile, machinesRef, selectTargetRef, pendingLink, setLinkLanded, linkSince, rosterSeq, setNewSessionOpen, pendingCreate, setHeaderNote, selectionRef, onPopSearch: handleFapPop });
+  usePhoneSheetBack(() => { if (newSessionPending.current) return false; closeNewSession(); }, newSessionOpen && inbox.shown);
+  useAddressBar({ inbox, mode: { on: inMode, lands: inboxMode.at }, newSessionOpen, newSessionMachineId, selectedPane, selectedPaneId, selectedWorkspace, viewing, selectedMachineId, leaveFile, restoreFile, fileFromPop, forgetLeftFiles, locked, machines, snapshot, linkLanded, view, settingsOpen, settingsPage, settingsLinkPage, settingsLinkSection, wideScreen, sidebarCollapsed, newTab, newFields, autoSelected, pendingFile, selectedMachine, openFile, machinesRef, selectTargetRef, pendingLink, setLinkLanded, linkSince, rosterSeq, setNewSessionOpen, pendingCreate, newSessionPending, setHeaderNote, selectionRef, onPopSearch: handleFapPop });
 
 
   const { bell, alertsOffDot } = alertsBell({ t, alertsOn, notifications, pushOn, enableNotifications, disableNotifications });
@@ -546,13 +623,14 @@ export function App() {
   const tabPlace = snapshot ? tabPosition(snapshot, selectedPaneId) : null;
   const position = tabPlace && { ...tabPlace, words: t("Tab {index} of {count}", { index: tabPlace.index, count: tabPlace.count }) };
 
+  const inboxModeAction = useMemo(() => modeOffered ? { on: inMode, go: inMode ? leaveMode : enterInbox } : null, [modeOffered, inMode, leaveMode, enterInbox]);
   const actions = useAppActions({
     selectPane, snapshotRef, selectedPaneId, selectedMachineId, selectedPane, reorderCoordinator, load, afterTabCreate, settings, updateSettings, resolvedTheme, setView, view,
     terminalPeek, endPeek, setDrawerOpen, setSidebarCollapsed, openSidebarFilter, paneControls, paneActionsRef, setNewSessionMachineId, setNewTab, setNewSessionOpen,
     setSessionHistory, setWorktreeFor, tabStripMounted, appLayout, requestRename, requestCloseTab, selectionRef, movingPanes, selectTarget, selectTargetRef, picks,
     machinesRef, followPaneMove, moveRefused, layoutRefused, openPalette, lenses, setFindRequest, setSettingsSection, setSettingsOpen, setUpdateRemote, addPcFocusReturn,
     setAddPcPreset, setMachineDialog, auth, canSignOut, lock, bell, enableNotifications, revealFiles, canReopenPanel, reopenClosedPanel, openWebPage, selectedSearchable,
-    requestSearch, split, soloSlot, guideShown, paneLocked
+    requestSearch, split, soloSlot, guideShown, paneLocked, inbox, inMode, drawerBlocked: inboxMode.drawerBlocked, inboxMode: inboxModeAction
   });
 
   useShortcuts(actions, locked === false);
@@ -562,9 +640,9 @@ export function App() {
   const sidebarMachines = useShownMachines({ machines, selectedMachineRef, selectTargetRef, picks, restored: !linkSelects(initialLink) });
   const singlePcLogoutWarning = sidebarMachines.length === 1 ? machineLogoutWarning(selectedMachine) : undefined;
   const pcSwitch = (name: string, className: string): ReactNode => <HeaderPcSwitch name={name} className={className} machines={sidebarMachines} listed={machines} selectedMachineId={selectedMachineId} logoutWarning={singlePcLogoutWarning} onPick={(machineId, paneId) => { if (fapOpenRef.current) closeFapSurface(); if (paneId !== null) activateSlotOf({ machineId, paneId }); selectTarget(machineId, paneId); }} />;
-  // a lost carrier is told beside the PC's own row; with no such row drawn (none read yet, hidden here,
-  // or the sidebar switch's Agents alone) the list says it
-  const listError = error ?? (carrierLost !== null && (shownSidebarLists(settings) === "agents" || !sidebarMachines.some((machine) => machine.id === "local")) ? t("Can't reach the PC. Check your connection, then try again.") : null);
+  // a lost carrier is told beside the PC's own row; with no such row drawn (none read yet, hidden here, the inbox
+  // shown in the sidebar's place, or the sidebar switch's Agents alone) the list says it
+  const listError = error ?? (carrierLost !== null && (inMode || shownSidebarLists(settings) === "agents" || !sidebarMachines.some((machine) => machine.id === "local")) ? t("Can't reach the PC. Check your connection, then try again.") : null);
 
   const [createTick, setCreateTick] = useState(0);
   useEffect(() => {
@@ -598,14 +676,14 @@ export function App() {
   const drawerModal = locked === false && drawerOpen && !wideScreen;
   const { ref: drawerRef } = useDrawerDialog(drawerModal, setDrawerOpen, [peekSidebarRef]);
   usePhoneSheetBack(() => setDrawerOpen(false), drawerModal, true);
-  const { tabsInHeader, sheet: tabSheet, toggle: toggleTabSheet, close: closeTabSheet } = useTabSheet(selectedPane !== null && !guideShown ? JSON.stringify([selectedMachineId, selectedPane.workspace_id]) : null);
+  const { tabsInHeader, sheet: tabSheet, toggle: toggleTabSheet, close: closeTabSheet } = useTabSheet(selectedPane !== null && !guideShown && !inbox.shown && !inMode ? JSON.stringify([selectedMachineId, selectedPane.workspace_id]) : null);
   const cramped = useMediaQuery(CRAMPED_QUERY);
   const classicStripInHeader = (wideScreen ? !splitOn && !tabsInHeader : tabsInHeader) && !guideShown && snapshot !== null && selectedPane !== null && selectedWorkspace !== null;
   // from 769px a lone pane's tab strip sits in the header beside More: More lists the pane's actions and the pane draws no ⋯ of its own
-  const paneHeadInMore = wideScreen && classicStripInHeader && selectedPane !== null
+  const paneHeadInMore = wideScreen && classicStripInHeader && !inMode && selectedPane !== null
     && rosterPanes(snapshot?.panes.filter((item) => item.tab_id === selectedPane.tab_id) ?? []).length === 1;
   const paneMenuInMore = selectedPane !== null
-    && (paneHeadInMore || tabRowHidden(cramped, snapshot?.tabs.filter((tab) => tab.workspace_id === selectedPane.workspace_id).length ?? 0, tabsInHeader));
+    && (paneHeadInMore || tabRowHidden(cramped, snapshot?.tabs.filter((tab) => tab.workspace_id === selectedPane.workspace_id).length ?? 0, tabsInHeader || inMode));
   const moreMenu = useMoreMenu(selectedPane ? paneStorageId(selectedMachineId, selectedPane.pane_id) : null, paneMenuInMore, isSheetWidth);
   const { more, toggleMore, closeMore, group: moreGroup, openGroup: openMoreGroup, closeGroup: closeMoreGroup, paneActionsInMore } = moreMenu;
   const currentTabInMore = paneActionsInMore && selectedPane ? snapshot?.tabs.find((tab) => tab.tab_id === selectedPane.tab_id) : undefined;
@@ -628,29 +706,60 @@ export function App() {
   const foldPane = isSheetWidth && paneGroup.length > 1;
   const groupItems = openGroupItems(moreGroup?.kind ?? null, isSheetWidth, findGroup, paneGroup);
   useGroupClosedWhenEmpty(moreMenu, groupItems.length === 0);
-  const moreItems = ({ waiting, openNext }: SessionSummary): RowMenuItem[] => [
+  const inboxWide = inMode && wideScreen;
+  const threadDrawn = inMode && !inbox.shown;
+  const moreOnList = inbox.shown;
+  // More's count: in an inbox mode thread the sessions waiting other than that thread's
+  const moreWaitingOf = ({ waiting, elsewhere }: SessionSummary): number => inMode && !inbox.shown && selectedPaneId !== null ? elsewhere ?? waiting : waiting;
+  const moreItems = (summary: SessionSummary): RowMenuItem[] => { const { openNext } = summary; const waiting = moreWaitingOf(summary); return [
     // a phone's way to another PC (relay step 1): the hosted app's Add a PC, or the phone app's own screens
     // on a phone only, as the approved flow draws it: a desktop adds a PC from Settings → Devices and PCs
     ...[addPcMoreItem(addPcTo, isSheetWidth)].filter((item) => item !== null),
     ...(waiting > 0 && openNext !== null ? [{ id: "next-waiting", label: t("Open the next session waiting for you"), hint: String(waiting), icon: CircleHelp, run: openNext }] : []),
     { id: "palette", label: t("Search panes and actions"), icon: Search, ...(paletteKeys ? { hint: paletteKeys } : {}), run: () => openPalette() },
     ...(foldFind && more ? [{ id: "find-group", label: t("Find…"), icon: TextSearch, run: () => openMoreGroup("find", more.anchor) }] : findInTerminal),
-    ...(selectedPane && !wideScreen ? [{ id: "files", label: t("Browse files"), icon: FolderOpen, run: moreFilesRun(actions.counted, () => setFilesOpen(true)) }] : []),
+    ...(selectedPane && (!wideScreen || inMode) ? [{ id: "files", label: t("Browse files"), icon: FolderOpen, run: moreFilesRun(actions.counted, () => setFilesOpen(true)) }] : []),
     { id: "copy-link", label: t("Copy link"), icon: Link, run: () => void copyText(window.location.href).then((ok) => { if (ok) setHeaderNote("copied"); }) },
     { id: "alerts", label: t("Alerts"), hint: bell.state, checked: bell.on, title: bell.title, icon: Bell, run: () => void bell.run() },
     ...paneMoreItems.filter((item) => !(foldFind && item.id === "search-conversation") && (!foldPane || item.id.startsWith("pane:")))
       .map((item, index) => index === 0 ? { ...item, divider: true } : item),
     ...(foldPane && more ? [{ id: "pane-group", label: t("Pane and tab…"), icon: PanelsTopLeft, divider: true, run: () => openMoreGroup("pane", more.anchor) }] : []),
+    ...(modeOffered && !footShown ? [{ id: "enter-inbox", label: t("Open agent inbox"), icon: Inbox, divider: true, run: () => { actions.counted?.("inbox", "menu"); enterInbox(); } }] : []),
     // a phone's account and Sign out of the hosted app, last, as the overview's foot had it: a desktop has them in
     // Settings → Devices and PCs, which the account line opens
     ...(isSheetWidth ? hostedAccountItems(hostedSignIn, t, () => { setSettingsLinkPage("environments"); setSettingsLinkSection("account"); setSettingsOpen(true); }) : []),
-  ];
+  ]; };
+  const modeMoreItems = (summary: SessionSummary): RowMenuItem[] => {
+    const all = moreItems(summary);
+    const fromMore = (id: string): RowMenuItem[] => all.filter((item) => item.id === id);
+    const modeThreadItems: RowMenuItem[] = [
+      ...(inboxWide ? [] : fromMore("next-waiting")), ...fromMore("find-group"), ...fromMore("find"),
+      ...(foldFind ? [] : paneMoreItems.filter((item) => item.id === "search-conversation")),
+      ...fromMore("files"), ...fromMore("copy-link"),
+      ...paneMoreItems.filter((item) => item.id === "mirror-width" || item.id === "recover-unsent"),
+    ].map((item) => ({ ...item, divider: false }));
+    const modeLeadItems: RowMenuItem[] = [
+      // a phone's way to another PC stays first in the inbox mode too
+      ...fromMore("add-pc"),
+      { id: "exit-inbox", label: t("Back to Ovis"), icon: PanelsTopLeft, glyph: <OvisMark />, run: leaveMode },
+      ...fromMore("palette"),
+    ];
+    const modeEndItems: RowMenuItem[] = [
+      ...fromMore("alerts").map((item) => ({ ...item, divider: false })),
+      { id: "settings", label: t("Settings"), icon: SettingsGlyph, divider: true, run: () => { actions.counted?.("settings", "menu"); actions.openSettings(); } },
+      ...fromMore("sign-out"),
+    ];
+    const modeAppItems: RowMenuItem[] = [...modeLeadItems, ...modeEndItems];
+    const paletteOnly = inboxWide && (inbox.shown || selectedPane === null);
+    return paletteOnly ? fromMore("palette") : moreOnList ? modeAppItems : inboxWide ? [...fromMore("palette"), ...modeThreadItems.map((item, index) => index === 0 ? { ...item, divider: true } : item)]
+      : [...modeLeadItems, ...modeThreadItems.map((item, index) => index === 0 ? { ...item, divider: true } : item), ...modeEndItems];
+  };
 
-  const chatShown = showsChat(selectedPane, view);
+  const chatShown = !inbox.shown && showsChat(selectedPane, view);
   const tabTouchMenu = useMediaQuery("(pointer: coarse), (max-width: 768px)");
   const tabHoverMenu = useMediaQuery("(hover: hover) and (pointer: fine) and (min-width: 769px)");
   const tabMenuButton = tabTouchMenu || tabHoverMenu;
-  const hasTabMenu = tabMenuButton && !guideShown && shownSlots.some((slot) => {
+  const hasTabMenu = tabMenuButton && !guideShown && !threadDrawn && shownSlots.some((slot) => {
     const active = !splitOn || split!.active === slot;
     const other = active ? undefined : others.get(slot);
     if (!active && !other) return false;
@@ -717,31 +826,53 @@ export function App() {
   }, [preloadSettings]);
   // From 769px with one pane in view the header is one row, a browser's tab strip: the workspace's tabs and +,
   // then the lens switch, Files and More (styles.css .header-tabs, THIRD_PARTY_NOTICES.md).
-  const phoneTabRow = tabsInHeader;
+  const phoneTabRow = tabsInHeader && !inbox.shown && !inMode;
   const workspaceTabCount = selectedPane ? snapshot?.tabs.filter((tab) => tab.workspace_id === selectedPane.workspace_id).length ?? 0 : 0;
-  const stripInHeader = classicStripInHeader;
+  const stripInHeader = classicStripInHeader && !inMode;
   // from 769px with a mouse the pane column ends in the Herdr app's status bar: where the pane is, its branch,
   // the connection.
-  const statusBarShown = wideScreen && keyboardLikely && selectedPane !== null && !guideShown && !fapOpen;
+  const statusBarShown = wideScreen && keyboardLikely && selectedPane !== null && !guideShown && !fapOpen && !inMode;
   // the agent link is always this PC's: its carrier is the local terminal socket, read live, not the selected pane's
   // chip (another PC's, or a reconnect grace) nor the last HTTP health read
   const fapHostConnected = (): boolean => machineSessions.peek(LOCAL_MACHINE)?.socket.connected === true;
-  // one count per screen: More's dot when no status bar or drawer is shown
-  const showWaiting = !statusBarShown && !drawerModal;
+  // one count per screen: the sidebar foot's Inbox badge while it shows (a phone's open drawer too), else More's dot or the status bar
+  const showWaiting = !statusBarShown && !inboxWide && !footShown && !drawerModal;
   // More's header keeps only the path (the status bar's tooltip has it from 769px) and an omo goal
   const moreCrumbGoal = sessionLines?.goal ?? null;
   const openNewOn = (id: string): void => { setNewSessionMachineId(id); setNewTab(null); setNewSessionOpen(true); setDrawerOpen(false); };
-  const paneSplit = splitOn;
+  const paneSplit = splitOn && !threadDrawn;
   useShownCount("view_switch_pane", paneSplit, selectedMachineId);
+  const listScreen = inMode && inbox.shown && !inboxWide;
+  const tabRoom = inMode && !inboxWide && !inbox.shown && selectedPane !== null && !chatShown && !tabRowHidden(cramped, workspaceTabCount, tabsInHeader);
 
   if (locked === null) {
     // the auth state is unknown until /api/health or /api/session answers (ten seconds when
     // herdr is down): show the shell without the terminal, and so without a WebSocket,
     // instead of a blank page.
+    if (inMode) return <InboxConnecting wide={inboxWide} sidebarWidth={sidebarWidth} />;
     return <AppStarting />;
   }
   if (locked) return <AccessGate reason={lockReason} initialCode={pairCode} consumePairCode={consumePairCode} pairingUnconfirmed={pairingUnconfirmed} onPaired={onPaired} onUnlocked={unlock} />;
 
+  const listNote = herdrPrefixWaiting ? t("herdr prefix: press a key") : note;
+  const openThread = (machineId: string, paneId: string): void => { activateSlotOf({ machineId, paneId }); selectTarget(machineId, paneId, "chat"); };
+  const modeList = (column: boolean): ReactNode => (
+    <ActivityInboxList ref={inbox.list} machines={sidebarMachines} watching={auth?.role === "watch"} wide={column} filter={inbox.filter} onFilter={inbox.setFilter} query={inbox.query} onQuery={inbox.setQuery} scroll={inbox.scroll} focus={{ ...inbox.focus, row: returnTo }}
+      current={column && !inbox.shown && selectedPaneId !== null ? sidebarPinKey(selectedMachineId, selectedPaneId) : null}
+      onOpen={openThread}
+      onNew={openNewOn} questionReads={inbox.questionReads} summaryReads={inbox.summaryReads}
+      {...(column ? {} : { more: { label: moreBase, expanded: more !== null && moreOnList, popup: isSheetWidth ? "dialog" : "menu", onPress: toggleMore }, note: <HeaderNote note={listNote} /> })} connection={!column && listNote === null ? rosterConnection : null} failure={listError === null ? null : { error: listError, retry: load }} />
+  );
+  // the round More of the wide layout's thread top: More lists what it would in the header
+  const roundMore = (
+    <span className="header-more">
+      <button type="button" className="icon-button inbox-round header-more-button" aria-label={t("More")} title={t("More")} aria-haspopup={isSheetWidth ? "dialog" : "menu"}
+        aria-expanded={more !== null || groupItems.length > 0} onClick={(event) => toggleMore(event.currentTarget)}>
+        <Ellipsis />
+      </button>
+    </span>
+  );
+  const inboxThread = selectedPane !== null ? { machines, machineId: selectedMachineId, pane: selectedPane, connection: headerConnection, watching: viewOnly(selectedMachineId), severalPcs: sidebarMachines.length > 1 } : null;
   const filesBeside = filesOpen && filesDocked && selectedPane !== null && !filesCovered;
   const toggleFiles = (): void => {
     if (filesBeside) setFilesOpen(false);
@@ -763,13 +894,13 @@ export function App() {
     <RosterContext.Provider value={store}>
     <PagePcs machines={machines} onAdded={actions.connectPc} desktopMode={desktopPcMode} desktopAccountVisible={desktopAccountVisible} shown={pcListShown} watching={auth?.role === "watch"} carrierLost={carrierLost !== null} terminal={machineSessions.peek("local")?.socket}>
     <RosterActivity listed={machines} shown={sidebarMachines} selectedMachineId={selectedMachineId} selectedPaneId={selectedPaneId}
-      presentedPaneId={presentedPaneId} panePresence={panePresence}
-      onOpen={(machineId, paneId) => { if (fapOpenRef.current) closeFapSurface(); selectTarget(machineId, paneId); }}>
-    <MachineSessionsProvider sessions={machineSessions} machineIds={machines.map((machine) => machine.id)}><MachineContext.Provider value={selectedMachineId}><AppLayoutContext.Provider value={appLayout}><div className={`app${sidebarCollapsed ? " sidebar-collapsed" : ""}${glassHeader ? " has-glass-header" : ""}`} style={sidebarWidth === null && filePanelWidth === null ? undefined : {
+      presentedPaneId={presentedPaneId} panePresence={panePresence} listShown={inbox.shown} activityRef={activityRef}
+      onOpen={(machineId, paneId) => { if (fapOpenRef.current) closeFapSurface(); selectTarget(machineId, paneId, inMode ? "chat" : undefined); }}>
+    <MachineSessionsProvider sessions={machineSessions} machineIds={machines.map((machine) => machine.id)}><MachineContext.Provider value={selectedMachineId}><AppLayoutContext.Provider value={appLayout}><div className={`app${(inMode ? !inboxWide : sidebarCollapsed) ? " sidebar-collapsed" : ""}${inMode ? " is-inbox" : ""}${listScreen ? " is-inbox-list" : ""}${inboxWide ? " is-inbox-wide" : ""}${inboxWide && !inbox.shown && selectedPane !== null && !chatShown ? " is-inbox-terminal" : ""}${tabRoom ? " is-inbox-tab-room" : ""}${glassHeader ? " has-glass-header" : ""}`} style={sidebarWidth === null && filePanelWidth === null ? undefined : {
       ...(sidebarWidth === null ? {} : { "--sidebar-user-w": `${sidebarWidth}px` }),
       ...(filePanelWidth === null ? {} : { "--file-panel-user-w": `${filePanelWidth}px` }),
     } as CSSProperties}>
-      {selectedPane !== null && !guideShown && <h1 className="visually-hidden"><SessionSummaryContext.Consumer>{({ title }) => title}</SessionSummaryContext.Consumer></h1>}
+      {selectedPane !== null && !guideShown && !inbox.shown && <h1 className="visually-hidden"><SessionSummaryContext.Consumer>{({ title }) => title}</SessionSummaryContext.Consumer></h1>}
       <AppHeader
         settings={settings} resolvedTheme={resolvedTheme} auth={auth} selectedMachineId={selectedMachineId} selectedMachine={selectedMachine} snapshot={snapshot}
         viewOnly={viewOnly} health={health} localFreshness={localFreshness} terminalPeek={terminalPeek} note={note} drawerOpen={drawerOpen} setDrawerOpen={setDrawerOpen}
@@ -783,14 +914,16 @@ export function App() {
         position={position} actions={actions} herdrPrefixWaiting={herdrPrefixWaiting} pcSwitch={pcSwitch} shortcutTitle={shortcutTitle}
         isSheetWidth={isSheetWidth} tabsInHeader={tabsInHeader} tabSheet={tabSheet} toggleTabSheet={toggleTabSheet} closeTabSheet={closeTabSheet} more={more}
         toggleMore={toggleMore} closeMore={closeMore} moreGroup={moreGroup} closeMoreGroup={closeMoreGroup} groupItems={groupItems}
-        moreItems={moreItems} chatShown={chatShown} preloadFiles={preloadFiles} phoneTabRow={phoneTabRow} workspaceTabCount={workspaceTabCount}
+        moreItems={(summary) => inMode ? modeMoreItems(summary) : moreItems(summary)} chatShown={chatShown} preloadFiles={preloadFiles} phoneTabRow={phoneTabRow} workspaceTabCount={workspaceTabCount}
         stripInHeader={stripInHeader} statusBarShown={statusBarShown} showWaiting={showWaiting} moreBase={moreBase}
         moreCrumbGoal={moreCrumbGoal} filesBeside={filesBeside} toggleFiles={toggleFiles}
-        fapAvailable={fapActivated} fapOpen={fapOpen} onToggleFap={toggleFapSurface} />
+        fapAvailable={fapActivated} fapOpen={fapOpen} onToggleFap={toggleFapSurface}
+        inboxShell={{ inMode, shown: inbox.shown, hidden: listScreen || inboxWide, back: inbox.enabled && !inbox.shown && !drawerOpen && !guideShown && !inboxWide ? inbox.back : null,
+          moreOnList, thread: !inbox.shown ? inboxThread : null, moreWaiting: moreWaitingOf }} />
 
       <PanePressContext.Provider value={pressPane}>
       <div className="app-body">
-        {wideScreen && sidebarCollapsed && (
+        {!inMode && wideScreen && sidebarCollapsed && (
           <SidebarRail
             machines={sidebarMachines}
             selectedMachineId={selectedMachineId}
@@ -803,7 +936,13 @@ export function App() {
             onSettings={() => setSettingsOpen(true)}
           />
         )}
-        <aside id="workspace-drawer" className={`sidebar${drawerOpen ? " is-open" : ""}${sidebarPeeking ? " is-peek" : ""}`} role={drawerModal ? "dialog" : undefined} aria-modal={drawerModal ? true : undefined} tabIndex={drawerModal ? -1 : undefined} aria-label={drawerModal ? t("Workspace list") : undefined}
+        {inMode ? (inboxWide && <aside className="sidebar inbox-column">
+          <SummaryInboxRail onExit={leaveMode} onInbox={() => inbox.list.current?.toTop()} onOpen={openThread}
+            alerts={{ on: bell.on, title: bell.title, toggle: () => void bell.run() }} onSettings={actions.openSettings} shortcutTitle={shortcutTitle}
+            connection={rosterConnection} saidByThread={!inbox.shown && selectedPane !== null && note === null && rosterConnection === headerConnection} />
+          {modeList(true)}
+          <SidebarResizer width={sidebarWidth} onResize={setSidebarWidth} />
+        </aside>) : <aside id="workspace-drawer" className={`sidebar${drawerOpen ? " is-open" : ""}${sidebarPeeking ? " is-peek" : ""}`} role={drawerModal ? "dialog" : undefined} aria-modal={drawerModal ? true : undefined} tabIndex={drawerModal ? -1 : undefined} aria-label={drawerModal ? t("Workspace list") : undefined}
           aria-owns={drawerModal ? "drawer-toggle" : undefined} ref={drawerRef} {...peekSidebarHandlers} onPointerOver={preloadSidebarSettings} onFocus={preloadSidebarSettings}>
           {drawerHead && <button type="button" className="visually-hidden drawer-close" aria-controls="workspace-drawer" aria-expanded="true" onClick={() => setDrawerOpen(false)}>{t("Close workspace list")}</button>}
           {listError && <div className="error-state" role="alert"><p>{listError}</p><button className="btn" onClick={() => void load()}>{t("Retry")}</button></div>}
@@ -811,12 +950,12 @@ export function App() {
             <CrashProbe region="sidebar" />
             <ReorderContext.Provider value={reorderCoordinator}><MachineSidebar machines={sidebarMachines} allMachines={machines} watching={auth?.role === "watch"} appLayout={appLayoutOn} drawerOpen={drawerOpen} filterRequest={sidebarFilterRequest} selectedMachineId={selectedMachineId} selectedPaneId={selectedPaneId} actions={actions} onSelect={(machineId, paneId) => { if (fapOpen) closeFapSurface(); selectTarget(machineId, paneId); }} closeDrawer={() => setDrawerOpen(false)} onUsageLogin={(paneId) => { selectTarget("local", paneId, "terminal"); void load(); }} onSetup={(machine, update = false) => { setUpdateRemote(update); setMachineDialog(machine); }} onNew={openNewOn}
               carrierLost={carrierLost === null ? null : { at: carrierLost, retry: () => void load() }}
-              footerStart={setupRow} /></ReorderContext.Provider>
+              footerStart={setupRow} inbox={modeOffered && !inMode ? { open: () => { actions.counted?.("inbox", "button"); enterInbox(); } } : null} /></ReorderContext.Provider>
           </RenderBoundary>
           <SidebarResizer width={sidebarWidth} onResize={setSidebarWidth} />
-        </aside>
+        </aside>}
 
-        <div className={`scrim${drawerOpen ? " is-open" : ""}`} aria-hidden="true" onClick={() => setDrawerOpen(false)} />
+        {!inMode && <div className={`scrim${drawerOpen ? " is-open" : ""}`} aria-hidden="true" onClick={() => setDrawerOpen(false)} />}
 
         <OpenFileContext.Provider value={selectedPaneId !== null ? viewFile : null}>
         <WebPanelContext.Provider value={openWebPage}>
@@ -894,13 +1033,22 @@ export function App() {
           activateSlot={activateSlot} closeSlot={closeSlot} selectInSlot={selectInSlot} dockSide={dockSide} splitDragOn={splitDragOn} paneDragOver={paneDragOver}
           paneDragLeave={paneDragLeave} paneDrop={paneDrop} dividers={dividers} resizeDivider={resizeDivider} gridPreview={gridPreview} actions={actions}
           tabsInHeader={tabsInHeader} tabSheet={tabSheet} closeTabSheet={closeTabSheet} classicStripInHeader={classicStripInHeader} paneHeadInMore={paneHeadInMore}
-          paneSplit={paneSplit} />}
+          paneSplit={paneSplit}
+          inboxPanes={{ shown: inbox.shown, cold: inbox.cold, inMode, threadDrawn,
+            top: inboxWide && <ActivityThreadTop note={<HeaderNote note={herdrPrefixWaiting ? t("herdr prefix: press a key") : note} />}
+              thread={!inbox.shown && note === null ? inboxThread : null}
+              controls={!inbox.shown && selectedPane !== null ? <>
+                <LensToggle view={view} peek={terminalPeek !== null} terminalAttach={terminalAttach} thread round
+                  title={(label) => shortcutTitle(label, "toggle-view")} onToggle={() => actions.toggleView("header")} />
+                {roundMore}
+              </> : roundMore} />,
+            list: listScreen && modeList(false), unchosen: inboxWide && inbox.shown }} />}
         {statusBarShown && selectedPane && <SessionSummaryContext.Consumer>{({ waiting, openNext, crumb }) => crumb && <StatusBar machineId={selectedMachineId} workspaceId={selectedPane.workspace_id}
            machine={crumb.machine} logoutWarning={singlePcLogoutWarning} place={crumb.folder === null ? crumb.workspace : `${crumb.workspace} › ${crumb.folder}`} path={crumb.path}
           session={sessionShort.length > 0 ? sessionShort.join(" · ") : null}
           pcLoad={pcLoadOn(settings, machines) ? <PcLoadStatus key={selectedMachine?.id ?? ""} machine={selectedMachine ?? null} /> : null}
           watching={viewOnly(selectedMachineId)}
-          waiting={waiting} onNextWaiting={openNext}
+          waiting={footShown ? 0 : waiting} onNextWaiting={openNext}
           connection={headerConnection ?? (chipConnected ? "live" : "lost")}
           connectionWord={headerConnection === "reconnecting" || headerConnection === "failed" ? connectionWord(headerConnection, t) : chipConnected ? t("Connected") : connWord} />}</SessionSummaryContext.Consumer>}
         </div>
@@ -932,7 +1080,7 @@ export function App() {
         selectTargetRef={selectTargetRef} selectedPane={selectedPane} picturesByDefault={picturesByDefault} view={view} pickView={pickView} unsentFor={unsentFor}
         closeUnsent={closeUnsent} recover={recover} actions={actions} sidebarMachines={sidebarMachines} closeNewSession={closeNewSession}
         closeSessionHistory={closeSessionHistory} recentResumes={recentResumes} rememberResume={rememberResume} sessionHistoryWorkspace={sessionHistoryWorkspace}
-        filesDialog={filesDialog} />
+        filesDialog={filesDialog} inMode={inMode} />
     </div></AppLayoutContext.Provider></MachineContext.Provider></MachineSessionsProvider>
     </RosterActivity>
     </PagePcs>

@@ -55,7 +55,7 @@ type TelemetrySourceSettings = Omit<Settings,
   | "quickReplies" | "agentLocks" | "lockedAgents" | "opencodeParentEnds" | "ompHeldFiles" | "restoreReplacedServer" | "restoreLostScreen" | "agentNamedGroups" | "agentGroupNames" | "agentGroupOf" | "usageOrder" | "usageHidden" | "fileOpen" | "filesPanel" | "webLinks" | "reuseExternalLinkTab" | "claudeLaunchMode" | "codexLaunchMode"
   | "claudeLaunchModel" | "claudeLaunchEffort" | "codexLaunchModel" | "codexLaunchEffort"
   | "piApprovals" | "agentPermissions" | "agentModels"
-  | "followHerdrFocus" | "sidebarPeek" | "sidebarBackgroundWorkspaces" | "codexDrag" | "composerArtifacts" | "composerPasteSend" | "composerAttachLongPaste" | "composerBtw" | "terminalMirrorWrap" | "sidebarFilter" | "sidebarContext" | "sidebarAgentTree" | "sidebarHideAgentsList" | "sidebarListSwitch" | "sidebarLists" | "foldHelpers" | "pcLoad"
+  | "followHerdrFocus" | "sidebarPeek" | "phoneInbox" | "sidebarBackgroundWorkspaces" | "codexDrag" | "composerArtifacts" | "composerPasteSend" | "composerAttachLongPaste" | "composerBtw" | "terminalMirrorWrap" | "sidebarFilter" | "sidebarContext" | "sidebarAgentTree" | "sidebarHideAgentsList" | "sidebarListSwitch" | "sidebarLists" | "foldHelpers" | "pcLoad"
   | "expandThinking" | "foldWork" | "customThemes" | "markdownStyle" | "autoTabNames" | "voiceEngine" | "agentGroups" | "agentGroupSort" | "agentSort" | "terminalImages" | "terminalScrollbackMb" | "predictiveEcho" | "predictiveEchoUnderline" | "terminalRenderer" | "terminalAttachButton"
   | "terminalKeyboardOnRequest" | "terminalFoldKeyBar" | "chatKeyRow" | "terminalDoubleTapPaste" | "keyBarHaptics" | "terminalSecretField" | "fileFontSize" | "fileFontBase" | "editTextFiles" | "reopenFileOnReturn" | "phoneTabs" | "workingStyle">;
 
@@ -148,6 +148,7 @@ export const SETTING_SCOPE = {
   followHerdrFocus: "device",
   codexDrag: "device",
   sidebarPeek: "device",
+  phoneInbox: "device",
   sidebarBackgroundWorkspaces: "device",
   chatFontSize: "device", chatFontFamily: "device", fileFontSize: "device", fileFontBase: "device", uiFontSize: "device", uiFontFamily: "device", chatWidth: "device", enterSends: "device",
   expandThinking: "device", foldWork: "device",
@@ -304,6 +305,7 @@ export const SIDEBAR_AGENT_TREE_STORAGE_KEY = "ovis:sidebar-agent-tree";
 export const SIDEBAR_HIDE_AGENTS_LIST_STORAGE_KEY = "ovis:sidebar-hide-agents-list";
 export const SIDEBAR_LIST_SWITCH_STORAGE_KEY = "ovis:sidebar-list-switch";
 export const SIDEBAR_LISTS_STORAGE_KEY = "ovis:sidebar-lists";
+export const PHONE_INBOX_STORAGE_KEY = "ovis:phone-inbox";
 /**
  * Settings are saved whole, so `enterSends: true` in ovis:settings was written by any change at all,
  * not chosen; only its `false` was a choice (the old default was true), and it counts while this key holds none.
@@ -420,6 +422,7 @@ const SEPARATE_STORAGE_KEYS: readonly (readonly [keyof Settings, string])[] = [
   ["sidebarHideAgentsList", SIDEBAR_HIDE_AGENTS_LIST_STORAGE_KEY],
   ["sidebarListSwitch", SIDEBAR_LIST_SWITCH_STORAGE_KEY],
   ["sidebarLists", SIDEBAR_LISTS_STORAGE_KEY],
+  ["phoneInbox", PHONE_INBOX_STORAGE_KEY],
   ["terminalImages", TERMINAL_IMAGES_STORAGE_KEY],
   ["terminalScrollbackMb", TERMINAL_SCROLLBACK_STORAGE_KEY],
   ["predictiveEcho", PREDICTIVE_ECHO_STORAGE_KEY],
@@ -443,6 +446,10 @@ function coarsePointer(): boolean {
 
 export function pcLoadOn(settings: Pick<Settings, "pcLoad">, _machines: readonly { state: string }[]): boolean {
   return settings.pcLoad ?? true;
+}
+
+export function phoneInboxOn(settings: Pick<Settings, "phoneInbox">): boolean {
+  return settings.phoneInbox ?? false;
 }
 
 export function enterSendsOn(settings: Pick<Settings, "enterSends">, touch: boolean): boolean {
@@ -502,6 +509,7 @@ export function loadSettings(): Settings {
     sidebarAgentTree: readBool(SIDEBAR_AGENT_TREE_STORAGE_KEY, DEFAULT_SETTINGS.sidebarAgentTree),
     sidebarHideAgentsList: readBool(SIDEBAR_HIDE_AGENTS_LIST_STORAGE_KEY, DEFAULT_SETTINGS.sidebarHideAgentsList),
     sidebarListSwitch: readBool(SIDEBAR_LIST_SWITCH_STORAGE_KEY, DEFAULT_SETTINGS.sidebarListSwitch),
+    phoneInbox: readChosen(PHONE_INBOX_STORAGE_KEY),
     terminalImages: readChosen(TERMINAL_IMAGES_STORAGE_KEY) ?? (readChosen(LEGACY_TERMINAL_IMAGES_STORAGE_KEY) === true ? true : null),
     terminalScrollbackMb,
     predictiveEcho,

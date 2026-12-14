@@ -1,6 +1,6 @@
 import { tally } from "../lib/usageCounters.ts";
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowDownAZ, ChevronDown, ChevronRight, Download, EyeOff, Pencil, Plug, Plus, RefreshCw, Search, Settings, Trash2, Unplug, X } from "lucide-react";
+import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowDownAZ, ChevronDown, ChevronRight, Download, EyeOff, Inbox, Pencil, Plug, Plus, RefreshCw, Search, Settings, Trash2, Unplug, X } from "lucide-react";
 import { OWN_UPDATE_OFFER, pairedPc, type Machine, type MachineUpdate, type RemoteOvis } from "../../../../packages/protocol/machines.ts";
 import { copyText } from "../lib/clipboard.ts";
 import { AppLayoutContext, FULL_LAYOUT, MachineContext, type LayoutOffer } from "../lib/machineContext.tsx";
@@ -8,6 +8,7 @@ import { answerMachineSetup, askMachineRetry, machineRequest } from "../lib/api.
 import { describeProgress } from "../lib/bridgeProgress.ts";
 import { keepDismissed, noticeKey, readDismissed, waitingMachines, writeDismissed } from "../lib/machineNotice.ts";
 import type { AppActions } from "../lib/actions.ts";
+import { SessionSummaryContext } from "../lib/headerSessions.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { MachineHeader, useMachineFold } from "./MachineHeader.tsx";
 import { logoutWarningText, machineLogoutWarning } from "./MachineLogoutMark.tsx";
@@ -101,7 +102,7 @@ export async function openAddPc(exit: "app" | "shell"): Promise<void> {
   leavePageFromSheet("/#add");
 }
 
-interface Props { machines: Machine[]; footerStart?: ReactNode; allMachines?: Machine[]; selectedMachineId: string; selectedPaneId: string | null; activity?: SidebarActivity; actions: AppActions; watching?: boolean | undefined; appLayout?: (machineId: string) => LayoutOffer; drawerOpen?: boolean; filterRequest?: number; onSelect(machineId: string, paneId: string | null): void; onNew(machineId: string): void; onSetup(machine: Machine, update?: boolean): void; onUsageLogin(paneId: string): void;
+interface Props { machines: Machine[]; footerStart?: ReactNode; inbox?: { open(): void } | null; allMachines?: Machine[]; selectedMachineId: string; selectedPaneId: string | null; activity?: SidebarActivity; actions: AppActions; watching?: boolean | undefined; appLayout?: (machineId: string) => LayoutOffer; drawerOpen?: boolean; filterRequest?: number; onSelect(machineId: string, paneId: string | null): void; onNew(machineId: string): void; onSetup(machine: Machine, update?: boolean): void; onUsageLogin(paneId: string): void;
   /** the roster's reads failed on a relay carrier that stayed down (useRosterError): told beside this PC's own row */
   carrierLost?: { at: number; retry(): void } | null;
   /** closes the phone's drawer, whose step off the history a page left from it waits for (sheetHistory.ts leavePageFromSheet) */
@@ -438,6 +439,7 @@ export function MachineSidebar(props: Props) {
           showing in every tab. */}
       <div className="sidebar-footer-row">
         <button className="btn btn-ghost sidebar-footer-action sidebar-footer-settings" aria-label={t("Settings")} title={t("Settings (⌘⇧,)")} onClick={() => { tally(() => props.actions.counted?.("settings", "button")); props.actions.openSettings(); }}><Settings aria-hidden="true" /></button>
+        {props.inbox && <InboxEntry {...props.inbox} />}
         <UsageMeters watching={props.watching} onLocalLogin={props.watching ? undefined : props.onUsageLogin} />
       </div>
     </footer>
@@ -452,8 +454,21 @@ function splitPcRows<T>(rows: readonly T[], off: (row: T) => boolean): [off: T[]
 
 export { machineAway, type MachineAway } from "../lib/relay/pcSession.ts";
 
+/** the way into the agent inbox, beside the gear; its badge counts the sessions waiting for you, as More's dot does */
+function InboxEntry({ open }: { open(): void }) {
+  const t = useT();
+  const { waiting } = useContext(SessionSummaryContext);
+  const label = waiting > 0 ? `${t("Inbox")} · ${t("{count} waiting for you", { count: waiting })}` : t("Inbox");
+  return (
+    <button type="button" className="btn btn-ghost sidebar-footer-action sidebar-footer-inbox" aria-label={label} title={t("Inbox")} onClick={open}>
+      <Inbox aria-hidden="true" />
+      {waiting > 0 && <span className="header-more-dot is-waiting" data-count={String(waiting)} aria-hidden="true" />}
+    </button>
+  );
+}
+
 /** The legacy header styles have separate animation classes for a first connection and a reconnect. */
-function machineDotState(dot: StatusDotState, word: string): string {
+export function machineDotState(dot: StatusDotState, word: string): string {
   switch (dot) {
     case "ready": return "connected";
     case "checking": return word === "reconnecting" ? "reconnecting" : "connecting";

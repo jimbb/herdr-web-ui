@@ -338,6 +338,7 @@ describe("late Android native IME signals re-run the terminal resize path (#3328
       scrollbackBytesRef: ref(10_000_000),
       predictiveEchoRef: ref({ mode: "off", underline: true }),
       shownRef: ref(true),
+      coveredRef: ref(false),
       sizesPty: () => true,
       socketRef,
       stackRef: ref(null),

@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from "react";
-import { ChevronDown, Ellipsis, Eye, FolderOpen, Menu, MessageCircle, PanelLeft, Plus, Search, SquareTerminal, Target, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, Ellipsis, Eye, FolderOpen, Menu, MessageCircle, PanelLeft, Plus, Search, SquareTerminal, Target, X } from "lucide-react";
 import { AgentMark } from "./components/AgentMark.tsx";
 import { agentName } from "./lib/runtimeMove.ts";
 import { TabStrip } from "./components/TabStrip.tsx";
@@ -15,6 +15,8 @@ import { PanePressContext } from "./lib/paneSubmitContext.ts";
 import { RegionCrash } from "./components/AppCrash.tsx";
 import { RenderBoundary } from "./components/RenderBoundary.tsx";
 import { OvisMark } from "./components/OvisMark.tsx";
+import { ThreadTitle, type ThreadProps } from "./components/InboxMode.tsx";
+import { useSidebarActivity } from "./lib/sidebarActivity.tsx";
 import { goalStatusWord, type sessionMenuLines, type useSessionStats } from "./lib/sessionStats.ts";
 import type { useSettings } from "./lib/settings.ts";
 import type { useAccessState } from "./lib/useAccess.ts";
@@ -37,7 +39,7 @@ import type { useMediaQuery } from "./lib/useMediaQuery.ts";
 import type { useTabSheet } from "./lib/useTabSheet.ts";
 import type { MoreMenu } from "./lib/moreMenu.ts";
 
-function HeaderNote({ note }: { note: string | null }) {
+export function HeaderNote({ note }: { note: string | null }) {
   const shown = useAnnouncedText(note);
   return (
     <div className={shown === null ? "visually-hidden" : "context"}>
@@ -201,6 +203,25 @@ export interface AppHeaderProps {
   fapAvailable?: boolean;
   fapOpen?: boolean;
   onToggleFap?: () => void;
+  /** the agent inbox mode (App.tsx): null outside it */
+  inboxShell?: AppHeaderInbox | null;
+}
+
+/** what the header draws for the agent inbox mode: the list shown over the pane, the bar hidden for the list or the
+ *  wide layout's own column, the phone thread's Back, its title and More's count in a thread */
+export interface AppHeaderInbox {
+  inMode: boolean;
+  shown: boolean;
+  /** no header bar: the phone's list draws its own controls, and the wide layout its column and thread top */
+  hidden: boolean;
+  back: (() => void) | null;
+  moreOnList: boolean;
+  thread: Omit<ThreadProps, "activity"> | null;
+  moreWaiting: (summary: SessionSummary) => number;
+}
+
+function InboxThreadTitle({ thread }: { thread: Omit<ThreadProps, "activity"> }) {
+  return <ThreadTitle {...thread} activity={useSidebarActivity()} />;
 }
 
 /** The app's header and its More menus: what it draws comes from App, which owns all of it. */
@@ -212,10 +233,13 @@ export function AppHeader({
   connWord, session, sessionLines, sessionShort, position, actions, herdrPrefixWaiting, pcSwitch, shortcutTitle, isSheetWidth, tabsInHeader, tabSheet,
   toggleTabSheet, closeTabSheet, more, toggleMore, closeMore, moreGroup, closeMoreGroup, groupItems, moreItems, chatShown, preloadFiles, phoneTabRow,
   workspaceTabCount, stripInHeader, statusBarShown, showWaiting, moreBase, moreCrumbGoal, filesBeside, toggleFiles,
-  fapAvailable = false, fapOpen = false, onToggleFap
+  fapAvailable = false, fapOpen = false, onToggleFap, inboxShell = null
 }: AppHeaderProps) {
   const t = useT();
-  const moreButton = <SessionSummaryContext.Consumer>{({ waiting }) => {
+  const inMode = inboxShell?.inMode === true;
+  const listShown = inboxShell?.shown === true;
+  const moreButton = <SessionSummaryContext.Consumer>{(summary) => {
+    const waiting = inboxShell ? inboxShell.moreWaiting(summary) : summary.waiting;
     const waitingDot = showWaiting && waiting > 0;
     const moreLabel = waitingDot ? `${moreBase} · ${t("{count} waiting for you", { count: waiting })}` : moreBase;
     return (
@@ -237,10 +261,10 @@ export function AppHeader({
   }}</SessionSummaryContext.Consumer>;
   return (
     <>
-      <header className={`app-header is-zoned${chatShown ? " is-chat" : ""}${stripInHeader && !phoneTabRow ? " has-tab-row" : ""}${phoneTabRow && stripInHeader ? " has-phone-tabs" : ""}`}>
+      {inboxShell?.hidden ? null : <header className={`app-header is-zoned${chatShown ? " is-chat" : ""}${stripInHeader && !phoneTabRow ? " has-tab-row" : ""}${phoneTabRow && stripInHeader ? " has-phone-tabs" : ""}`}>
         <div className="header-side">
-          {wideScreen && !sidebarCollapsed && <SidebarBrand dark={resolvedTheme === "dark"} />}
-          <button
+          {wideScreen && !sidebarCollapsed && !inMode && <SidebarBrand dark={resolvedTheme === "dark"} />}
+          {inboxShell?.back ? <button type="button" id="inbox-back" className="icon-button inbox-back" aria-label={t("Back")} title={t("Back")} onClick={inboxShell.back}><ChevronLeft /></button> : <button
             type="button"
             id="drawer-toggle"
             className={`icon-button drawer-toggle${drawerHead ? " is-mark" : ""}`}
@@ -255,14 +279,14 @@ export function AppHeader({
             }}
           >
             {drawerHead ? <OvisMark width="22" height="22" /> : drawerOpen ? <X /> : <Menu />}
-          </button>
-          {wideScreen && !sidebarCollapsed && settings.sidebarRows !== "two" && <button type="button" className="icon-button new-workspace-button" disabled={viewOnly(selectedMachineId) || selectedMachine?.state !== "connected"} aria-label={t("New workspace")} title={viewOnly(selectedMachineId) ? `${t("New workspace")} · ${t("View only")}` : t("New workspace")} onClick={() => { actions.counted?.("new_workspace", "button"); actions.openNewSession(); }}>
+          </button>}
+          {!inMode && wideScreen && !sidebarCollapsed && settings.sidebarRows !== "two" && <button type="button" className="icon-button new-workspace-button" disabled={viewOnly(selectedMachineId) || selectedMachine?.state !== "connected"} aria-label={t("New workspace")} title={viewOnly(selectedMachineId) ? `${t("New workspace")} · ${t("View only")}` : t("New workspace")} onClick={() => { actions.counted?.("new_workspace", "button"); actions.openNewSession(); }}>
             <Plus aria-hidden="true" />
           </button>}
-          <button type="button" className="icon-button palette-button" aria-label={t("Command palette")} title={shortcutTitle(t("Command palette"), "palette")} onClick={() => openPalette()}>
+          {!inMode && <button type="button" className="icon-button palette-button" aria-label={t("Command palette")} title={shortcutTitle(t("Command palette"), "palette")} onClick={() => openPalette()}>
             <Search />
-          </button>
-          <button
+          </button>}
+          {!inMode && <button
             type="button"
             className="icon-button header-desktop-only sidebar-toggle"
             aria-label={t(sidebarCollapsed ? "Show workspace list" : "Hide workspace list")}
@@ -273,7 +297,7 @@ export function AppHeader({
             {...peekToggleHandlers}
           >
             <PanelLeft />
-          </button>
+          </button>}
         </div>
         <HeaderNote note={herdrPrefixWaiting ? t("herdr prefix: press a key") : note} />
         {stripInHeader && snapshot !== null && selectedPane !== null && selectedWorkspace !== null ? (
@@ -304,7 +328,9 @@ export function AppHeader({
               <ChevronDown aria-hidden="true" />
             </button>}
           </div>
-        ) : note !== null ? null : selectedPane ? (
+        ) : note !== null ? null : listShown ? <Brand /> : inMode && selectedPane && inboxShell?.thread ? (
+          <InboxThreadTitle thread={inboxShell.thread} />
+        ) : selectedPane ? (
           <SessionSummaryContext.Consumer>{({ title, crumb }) => crumb && (drawerHead ? (
           <DrawerHeadTitle machine={crumb.machine} workspace={crumb.workspace} connection={headerConnection} watching={viewOnly(selectedMachineId)} pcSwitch={pcSwitch} />
         ) : (
@@ -346,11 +372,11 @@ export function AppHeader({
           <><Brand /><span className="machine-context-name">{machineTitle(selectedMachine, selectedMachineId)}</span></>
         )}
         <div className="header-trailing">
-        {selectedPane && isSheetWidth && (
-          <LensToggle view={view} peek={terminalPeek !== null} terminalAttach={terminalAttach}
+        {selectedPane && (isSheetWidth || inMode) && !listShown && (
+          <LensToggle view={view} peek={terminalPeek !== null} terminalAttach={terminalAttach} thread={inMode}
             title={(label) => shortcutTitle(label, "toggle-view")} onToggle={() => actions.toggleView("header")} />
         )}
-        {selectedPane && !isSheetWidth && (
+        {selectedPane && !isSheetWidth && !inMode && (
           <div className="view-switch" data-view={view} role="group" aria-label={`${t("Chat")} / ${t("Terminal")}`}>
             <button type="button" className="lens-option is-chat" aria-pressed={view === "chat"} aria-label={t("Chat")} title={shortcutTitle(t("Chat transcript"), "toggle-view")}
               onClick={() => { setView("chat", "header"); setDrawerOpen(false); }}>
@@ -378,13 +404,13 @@ export function AppHeader({
             Agent Link
           </button>
         )}
-        {selectedPane && wideScreen && (
+        {selectedPane && wideScreen && !inMode && (
           <button type="button" className="header-text-button header-files-button is-icon" aria-label={t("Browse files")} title={t("Files")} aria-pressed={filesDocked ? filesBeside : undefined} onPointerEnter={preloadFiles} onFocus={preloadFiles} onClick={toggleFiles}>
             <FolderOpen aria-hidden="true" />
           </button>
         )}
         <div className="header-meta">
-          {!guideShown && <ConnectionChip
+          {!guideShown && !listShown && <ConnectionChip
             connected={chipConnected}
             word={connWord}
             quiet={((headerConnection === "reconnecting" || headerConnection === "failed") && note === null && ((selectedPane !== null && !stripInHeader) || (phoneTabRow && stripInHeader))) || statusBarShown}
@@ -401,13 +427,13 @@ export function AppHeader({
           {moreButton}
         </div>
         </div>
-      </header>
+      </header>}
       {more && <SessionSummaryContext.Consumer>{(waiting) => (
         <RowMenu
           anchor={more.anchor}
           title={t("More")}
-          header={waiting.crumb && ((!statusBarShown && waiting.crumb.path !== null) || moreCrumbGoal !== null) ? (
-            <div className="header-more-crumb">
+          header={waiting.crumb && !listShown && !(inMode && inboxShell?.moreOnList) && ((!statusBarShown && waiting.crumb.path !== null) || moreCrumbGoal !== null) ? (
+            <div className={`header-more-crumb${inMode ? " is-inbox" : ""}`}>
               {!statusBarShown && waiting.crumb.path !== null && <span className="header-more-path">{waiting.crumb.path}</span>}
               {moreCrumbGoal !== null && <span>{moreCrumbGoal}</span>}
             </div>

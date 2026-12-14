@@ -28,6 +28,10 @@ export interface SessionSummary {
   crumb: HeaderCrumb | null;
   waiting: number;
   openNext: (() => void) | null;
+  /** the inbox mode's counts: the sessions waiting other than the selected one (More's count in a thread), and what
+   *  the wide rail's Next waiting opens from the open thread, or from the list (none selected) */
+  elsewhere?: number;
+  rail?: { count: number; next: { machineId: string; paneId: string } | null };
 }
 export const SessionSummaryContext = createContext<SessionSummary>({ title: null, crumb: null, waiting: 0, openNext: null });
 
@@ -72,6 +76,31 @@ export function sessionCountsAcross<T extends PaneInfo>(rosters: readonly Machin
   const total: SessionCounts = { waiting: 0 };
   for (const roster of rosters) total.waiting += sessionCounts(roster.panes, roster.status).waiting;
   return total;
+}
+
+/** The sessions waiting for you other than the selected one: More's count in an inbox mode thread. */
+export function waitingElsewhere<T extends PaneInfo>(rosters: readonly MachineRoster<T>[], selected: { machineId: string; paneId: string | null }): number {
+  let waiting = 0;
+  for (const roster of rosters) {
+    for (const pane of rosterPanes(roster.panes)) {
+      if (roster.machineId === selected.machineId && pane.pane_id === selected.paneId) continue;
+      if (needsReader(roster.status(pane))) waiting += 1;
+    }
+  }
+  return waiting;
+}
+
+/** The sessions nextWaitingTarget can open from `selected`: the inbox rail's Next waiting badge. */
+export function waitingTargets<T extends PaneInfo>(rosters: readonly MachineRoster<T>[], selected: { machineId: string; paneId: string | null }): number {
+  let targets = 0;
+  for (const roster of rosters) {
+    const own = roster.machineId === selected.machineId;
+    for (const pane of rosterPanes(roster.panes)) {
+      if (own && pane.pane_id === selected.paneId) continue;
+      if (needsReader(roster.status(pane)) && !hiddenByTabZoom(roster.panes, roster.layouts, pane)) targets += 1;
+    }
+  }
+  return targets;
 }
 
 function hiddenByTabZoom<T extends PaneInfo>(panes: readonly T[], layouts: Layouts, pane: T): boolean {

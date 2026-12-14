@@ -118,6 +118,8 @@ export interface AppDialogsProps {
   rememberResume: ReturnType<typeof useSessionHistoryList>["rememberResume"];
   sessionHistoryWorkspace: ReturnType<typeof useSessionHistoryList>["sessionHistoryWorkspace"];
   filesDialog: (docked: boolean) => ReactNode;
+  /** the agent inbox mode is on: the palette offers no row its shell has no place for */
+  inMode?: boolean;
 }
 
 /** The dialogs over the app (new workspace, history, PCs, settings, files, diffs, the palette): App opens and closes them. */
@@ -129,7 +131,7 @@ export function AppDialogs({
   settingsSection, closeSettings, onSettingsPage, newSessionOpen, newPrefill, setNewFields, newSessionPending, newTab, sessionHistory, worktreeFor, setWorktreeFor,
   settingsSaveError, settingsSavePaused, settingsSaveRetrying, retrySettingsSave, fileEditable, load, enableNotifications, selectTarget, selectTargetRef, selectedPane,
   picturesByDefault, view, pickView, unsentFor, closeUnsent, recover, actions, sidebarMachines, closeNewSession, closeSessionHistory, recentResumes, rememberResume,
-  sessionHistoryWorkspace, filesDialog
+  sessionHistoryWorkspace, filesDialog, inMode = false
 }: AppDialogsProps) {
   const t = useT();
   return (
@@ -217,7 +219,7 @@ export function AppDialogs({
       }} />}
       {unsentFor && <UnsentTextDialog machines={machines} target={unsentFor} canRecover={unsentFor.pane.agent != null} onClose={closeUnsent} onRecover={recover} />}
       <CommandPalette key={selectedMachineId} machines={sidebarMachines} onSelect={selectTarget} open={paletteOpen} initialQuery={paletteQuery} onClose={() => setPaletteOpen(false)} snapshot={snapshot} online={selectedMachine?.state === "connected"} selectedPaneId={selectedPaneId}
-        view={terminalPeek !== null ? "terminal" : view} actions={actions} watching={viewOnly(selectedMachineId)} />
+        view={terminalPeek !== null ? "terminal" : view} actions={actions} watching={viewOnly(selectedMachineId)} inboxMode={inMode} />
       <MarkdownLinkMenu />
     </>
   );

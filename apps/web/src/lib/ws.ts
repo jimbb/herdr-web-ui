@@ -915,6 +915,11 @@ export class HerdrSocket {
     if (drove && this.conn.mode === "interact") this.send({ type: "release-size", pane_id: paneId });
   }
 
+  holdsSize(paneId: string): boolean {
+    const state = this.conn.attached.get(paneId);
+    return state !== undefined && !state.keepSize;
+  }
+
   offersWindowsFit(paneId: string): boolean { return this.conn.attached.get(paneId)?.fitOffered === true; }
   canRequestWindowsFit(paneId: string): boolean {
     const state = this.conn.attached.get(paneId);

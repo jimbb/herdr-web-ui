@@ -387,6 +387,7 @@ export function terminalMountHarness() {
       scrollbackBytesRef: ref(10_000_000),
       predictiveEchoRef: ref({ mode: "off", underline: true }),
       shownRef: ref(true),
+      coveredRef: ref(false),
       sizesPty: () => !options.fixed && !options.follow,
       socketRef,
       stackRef: ref(null),

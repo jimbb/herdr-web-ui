@@ -166,6 +166,7 @@ export interface TerminalMountDeps {
   /** Settings > Terminal: typing drawn ahead of its echo, and whether it is underlined (terminalInput/predict.ts) */
   predictiveEchoRef: RefObject<{ mode: PredictiveEcho; underline: boolean }>;
   shownRef: RefObject<boolean>;
+  coveredRef: RefObject<boolean>;
   sizesPty: () => boolean;
   socketRef: RefObject<HerdrSocket | null>;
   stackRef: RefObject<HTMLDivElement | null>;

@@ -17,9 +17,10 @@ import { showsChat } from "./lib/headerCrumb.ts";
 import { paneContextPress } from "./lib/paneCanvas.ts";
 import { PaneOpenFile } from "./components/PaneOpenFile.tsx";
 import { PANE_DRAG_TYPE, paneDragData, slotSide, type SplitSlot } from "./lib/split.ts";
-import { PaneFollowContext } from "./lib/paneSubmitContext.ts";
+import { PaneCoveredContext, PaneFollowContext } from "./lib/paneSubmitContext.ts";
 import { SplitDividers } from "./components/SplitDividers.tsx";
 import { SplitDropPreview } from "./components/SplitDropPreview.tsx";
+import { InboxUnchosen } from "./components/InboxMode.tsx";
 import { CrashProbe, RegionCrash } from "./components/AppCrash.tsx";
 import { RenderBoundary } from "./components/RenderBoundary.tsx";
 import { storedView, type usePaneLens, type usePaneLensState, type usePaneViewPicks } from "./lib/usePaneLens.ts";
@@ -122,6 +123,19 @@ export interface AppPaneSlotsProps {
   classicStripInHeader: boolean;
   paneHeadInMore: boolean;
   paneSplit: boolean;
+  /** the agent inbox mode (App.tsx): its list over the pane, a cold list keeping no pane mounted, an open thread
+   *  drawn alone with no tab row or split, its wide top bar, its phone list screen and the wide "choose one" */
+  inboxPanes?: AppPaneSlotsInbox | null;
+}
+
+export interface AppPaneSlotsInbox {
+  shown: boolean;
+  cold: boolean;
+  inMode: boolean;
+  threadDrawn: boolean;
+  top: ReactNode;
+  list: ReactNode;
+  unchosen: boolean;
 }
 
 /** The pane area: one slot per shown half of a split, each with its tab row, its pane and its terminal. */
@@ -131,14 +145,18 @@ export function AppPaneSlots({
   renameRequest, clearRenameRequest, closeTabRequest, clearCloseTabRequest, paneActionsRef, openFile, setConnected, setConnectedBefore, paneLost, setOutputStopped,
   setReportedBy, handleServerMessage, picks, selectPane, selectedPane, selectedWorkspace, targetHerdr, selectedTitle, tabPanelLabel, terminalAttach, lenses, view,
   pickView, setView, openUnsent, splitOn, others, shownSlots, rects, follows, activateSlot, closeSlot, selectInSlot, dockSide, splitDragOn, paneDragOver, paneDragLeave,
-  paneDrop, dividers, resizeDivider, gridPreview, actions, tabsInHeader, tabSheet, closeTabSheet, classicStripInHeader, paneHeadInMore, paneSplit
+  paneDrop, dividers, resizeDivider, gridPreview, actions, tabsInHeader, tabSheet, closeTabSheet, classicStripInHeader, paneHeadInMore, paneSplit, inboxPanes = null
 }: AppPaneSlotsProps) {
   const t = useT();
+  const listShown = inboxPanes?.shown === true;
+  const inMode = inboxPanes?.inMode === true;
+  const threadDrawn = inboxPanes?.threadDrawn === true;
   return (
-    <div ref={paneAreaRef} className={`pane-split${paneSplit ? " is-split" : ""}`} onDragEnterCapture={paneDragOver} onDragOverCapture={paneDragOver} onDragLeave={paneDragLeave} onDropCapture={paneDrop}>
-      {shownSlots.map((slot) => {
+    <div ref={paneAreaRef} className={`pane-split${paneSplit ? " is-split" : ""}${listShown ? " is-under-inbox" : ""}`} onDragEnterCapture={paneDragOver} onDragOverCapture={paneDragOver} onDragLeave={paneDragLeave} onDropCapture={paneDrop}>
+      {inboxPanes?.top}
+      {(listShown && inboxPanes?.cold ? [] : shownSlots).map((slot) => {
         const active = !splitOn || split!.active === slot;
-        const other = active ? undefined : others.get(slot);
+        const other = active || threadDrawn ? undefined : others.get(slot);
         if (!active && !other) return null;
         const machineId = other ? other.target.machineId : selectedMachineId;
         const paneId = other ? other.target.paneId : selectedPaneId;
@@ -148,7 +166,7 @@ export function AppPaneSlots({
         const workspace = other ? other.workspace : selectedWorkspace;
         const slotSnapshot = other ? other.machine?.snapshot ?? null : snapshot;
         const attach = other ? other.attach : terminalAttach;
-        const rect = rects?.get(slot);
+        const rect = threadDrawn ? undefined : rects?.get(slot);
         const side = paneSplit ? slotSide(split!, slot) : null;
         const lensOf = (item: HerdrPane): PaneView => active && item.pane_id === selectedPaneId ? view
           : storedView(lenses, viewPicks, item.pane_id, machineId, item.agent != null, attach);
@@ -179,11 +197,12 @@ export function AppPaneSlots({
         </div> : undefined;
         const slotBar = paneSplit ? <div className="pane-slot-bar"><span className="pane-slot-title">{pane ? displayPaneTitle(pane) : t("Pane closed")}</span>{slotEnd}</div> : null;
         return (
-          <MachineContext.Provider key={slot} value={machineId}><AppLayoutContext.Provider value={appLayoutOf(herdr)}><SlotSessions slot={slot} machineIds={machines.map((item) => item.id)}><PaneFollowContext.Provider value={follows(slot)}>
+          <MachineContext.Provider key={slot} value={machineId}><AppLayoutContext.Provider value={appLayoutOf(herdr)}><SlotSessions slot={slot} machineIds={machines.map((item) => item.id)}><PaneFollowContext.Provider value={follows(slot)}><PaneCoveredContext.Provider value={listShown}>
           <div
             className={`pane-slot${showsChat(pane, slotView) ? " is-chat" : ""}${paneSplit ? active ? " is-active" : " is-inactive" : ""}${rect && rect.x + rect.w < 0.999 ? " joins-right" : ""}${rect && rect.y + rect.h < 0.999 ? " joins-below" : ""}`}
             style={rect ? { left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.w * 100}%`, height: `${rect.h * 100}%` } : undefined}
             data-slot={slot}
+            inert={listShown || undefined}
             data-machine={machineId}
             data-side={side ?? undefined}
             // React delivers events from a menu this half portaled out to these handlers too: such a press
@@ -198,7 +217,7 @@ export function AppPaneSlots({
             <RenderBoundary resetKey={`${machineId}:${paneId ?? ""}`} fallback={(retry) => <>{slotBar}<RegionCrash message={t("This pane can't be shown.")} retry={retry} onShown={active ? paneLost : undefined} /></>}>
             <CrashProbe region="pane" />
             {!(slotSnapshot && pane && workspace) && slotBar}
-            {slotSnapshot && pane && workspace && !(active && classicStripInHeader) && (
+            {slotSnapshot && pane && workspace && !(active && classicStripInHeader) && !threadDrawn && (
               <TabStrip snapshot={slotSnapshot} workspace={workspace} selectedPane={pane} panelId={slotPanelId} splitDrag={wideScreen} browserTabs={paneSplit && wideScreen && !tabsInHeader} onSelectPane={onSelect} picks={active ? picks : undefined}
                 inHeader={tabsInHeader} sheet={active ? tabSheet : null} onSheetClose={closeTabSheet} end={slotEnd} closable={auth?.role !== "watch"}
                 renameRequest={active && renameRequest?.machineId === machineId && renameRequest.paneId === pane.pane_id ? renameRequest : null}
@@ -218,13 +237,13 @@ export function AppPaneSlots({
               <div id={slotPanelId} className="terminal-tabpanel" role={slotPanelLabel === null ? undefined : "tabpanel"} aria-label={slotPanelLabel ?? undefined}>
               <PaneCanvas key={machineId} snapshot={slotSnapshot} pane={pane} selectedPaneId={paneId} onSelect={onSelect} onChanged={actions.refresh} actionsRef={active ? paneActionsRef : undefined} watching={viewOnly(machineId)}
                 mirrored={herdr?.terminal_attach === false || herdr?.terminal_mirror === true}
-                onOpenInHalf={wideScreen ? (id, side) => dockSide({ machineId, paneId: id }, side) : undefined}
+                onOpenInHalf={wideScreen && !threadDrawn ? (id, side) => dockSide({ machineId, paneId: id }, side) : undefined}
                 onRecoverUnsent={(target) => openUnsent({ machineId, pane: target })}
                 onSearchConversation={(target) => searchable(machineId, target, lensOf(target)) && !(slotPeek !== null && target.pane_id === pane?.pane_id) ? () => requestSearch(slot, machineId, target.pane_id) : null}
                 onNewTab={workspace ? () => { tally(() => usageCounters.paneUse("new_tab_by_button", machineId)); actions.openNewTab(active ? undefined : { machineId, workspaceId: workspace.workspace_id }); } : undefined}
                 onNewTerminal={workspace ? () => { tally(() => usageCounters.paneUse("new_tab_by_button", machineId)); return actions.openTerminalTab(active ? undefined : { machineId, workspaceId: workspace.workspace_id }); } : undefined}
                 onMoveToWorkspace={(tabId, workspaceId) => actions.moveTabToWorkspace({ machineId, tabId, workspaceId })}
-                tabsInHeader={tabsInHeader} headInMore={active && paneHeadInMore}
+                tabsInHeader={tabsInHeader || threadDrawn} headInMore={active && paneHeadInMore} solo={threadDrawn}
                 renameRequest={active && pane && renameRequest?.machineId === machineId && renameRequest.paneId === pane.pane_id ? renameRequest : null}
                 closeTabRequest={active && pane && closeTabRequest?.machineId === machineId && closeTabRequest.paneId === pane.pane_id ? closeTabRequest : null}
                 renderPane={(item, itemActive, herdrSplit) => <PaneOpenFile paneId={item?.pane_id ?? null} machineId={machineId} open={openFile}>
@@ -276,11 +295,13 @@ export function AppPaneSlots({
             </main>
             </RenderBoundary>
           </div>
-          </PaneFollowContext.Provider></SlotSessions></AppLayoutContext.Provider></MachineContext.Provider>
+          </PaneCoveredContext.Provider></PaneFollowContext.Provider></SlotSessions></AppLayoutContext.Provider></MachineContext.Provider>
         );
       })}
-      {dividers.length > 0 && <SplitDividers dividers={dividers} areaRef={paneAreaRef} onResize={resizeDivider} />}
-      <SplitDropPreview visible={splitDragOn && (paneDragging || (tabDrag !== null && !tabDrag.workspaceTarget))} grid={gridPreview} />
+      {inboxPanes?.list}
+      {inboxPanes?.unchosen && <InboxUnchosen />}
+      {dividers.length > 0 && !inMode && <SplitDividers dividers={dividers} areaRef={paneAreaRef} onResize={resizeDivider} />}
+      <SplitDropPreview visible={!inMode && splitDragOn && (paneDragging || (tabDrag !== null && !tabDrag.workspaceTarget))} grid={gridPreview} />
     </div>
   );
 }
