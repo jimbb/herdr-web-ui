@@ -573,8 +573,9 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
   }
   /** herdr calls such a pane's rest DONE as it calls any finish it did not see, or `unknown`: it is at rest, and READY */
   const failedRests = (snapshot: SessionSnapshot): SessionSnapshot => {
-    if (!codex.anyFailed && claudeFailed.size === 0) return snapshot;
-    const failed = (pane: { pane_id: string; agent?: string | null }) => (pane.agent === "codex" && codex.failed(pane.pane_id)) || (pane.agent === "claude" && claudeFailed.has(pane.pane_id));
+    if (!codex.anyFailed && claudeFailed.size === 0 && !agentErrors.anyFailed) return snapshot;
+    // an agent's own error (agy's executor error, AgentErrorRest) rests failed whatever herdr-core says of that turn
+    const failed = (pane: { pane_id: string; agent?: string | null }) => (pane.agent === "codex" && codex.failed(pane.pane_id)) || (pane.agent === "claude" && claudeFailed.has(pane.pane_id)) || agentErrors.isFailed(pane.pane_id);
     const rest = (pane: { pane_id: string; agent?: string | null; agent_status: AgentStatus }) => failed(pane) && (pane.agent_status === "done" || pane.agent_status === "unknown");
     return { ...snapshot, panes: snapshot.panes.map((pane) => rest(pane) ? { ...pane, agent_status: "idle" } : pane), agents: snapshot.agents.map((agent) => rest(agent) ? { ...agent, agent_status: "idle" } : agent) };
   };

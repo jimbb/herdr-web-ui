@@ -29,6 +29,19 @@ describe("an agy pane whose agent executor stopped its turn", () => {
     expect(h.failures).toEqual([agy.pane_id]);
   });
 
+  it("keeps the failed rest and its warning in a snapshot read after it, whatever herdr-core says of the stopped turn", async () => {
+    const h = agyHub();
+    handlers.onStatus(agy.pane_id, "working", "agy");
+    handlers.onStatus(agy.pane_id, "unknown", "agy", undefined, undefined, error);
+    expect(h.lastFailed()).toBe(true);
+    // a reload reads the pane again: herdr-core reports the turn it no longer runs as unknown, then as done
+    for (const said of ["unknown", "done"]) {
+      h.herdrSays({ ...agy, agent_status: said });
+      expect((await h.status.clientSnapshot()).panes[0]).toMatchObject({ agent_status: "idle", turn_failed: true });
+    }
+    expect(h.failures).toEqual([agy.pane_id]);
+  });
+
   it("tells nothing of an error found on a first sighting", async () => {
     const h = agyHub();
     handlers.onStatus(agy.pane_id, "unknown", "agy", undefined, undefined, error);

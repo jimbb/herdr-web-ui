@@ -28,6 +28,11 @@ export class AgentErrorRest {
     return this.failed.has(paneId);
   }
 
+  /** whether any pane rests on its own error: a snapshot with none is left as herdr read it */
+  get anyFailed(): boolean {
+    return this.failed.size > 0;
+  }
+
   clear(paneId: string): void {
     this.armed.delete(paneId);
     this.failed.delete(paneId);
