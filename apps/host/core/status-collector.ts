@@ -12,6 +12,8 @@ import type { ClaudeTurnEnds } from "../agents/claude/claude-turn-ends.ts";
 import type { CodexTurnEnds } from "../agents/codex/codex-turn-ends.ts";
 import type { startStatusCollector } from "../herdr-host/collector.ts";
 import type { CompletionTracker } from "../panes/completion.ts";
+import type { ChildBackgroundHold } from "./child-background-hold.ts";
+import type { AgentErrorRest } from "./agent-error-rest.ts";
 import type { StatusVerification } from "./status-verification.ts";
 import type { SessionManager } from "./session-manager.ts";
 import type { Finishes } from "../panes/finishes.ts";
@@ -31,7 +33,7 @@ const HOLDER_LOST_QUIET_MS = 5_000;
  * gate stays the hub's: the handlers ask it through `gate`.
  */
 export type StatusCollectorHub = {
-  readonly onStatus: (paneId: string, read: AgentStatus, agent: string | null, replay?: { before: AgentStatus; agent: string | null; askedAt?: number; }, time?: CoreStatusTime) => void;
+  readonly onStatus: (paneId: string, read: AgentStatus, agent: string | null, replay?: { before: AgentStatus; agent: string | null; askedAt?: number; }, time?: CoreStatusTime, error?: string) => void;
   readonly sessions: SessionManager;
   readonly broadcastAll: (message: ServerMessage) => void;
   readonly completions: CompletionTracker;
@@ -61,6 +63,14 @@ export type StatusCollectorHub = {
   /** the queue's gate, which the hub keeps: its status and baseline readings, and the drain after them */
   readonly gate: { status: (paneId: string, status: AgentStatus) => void; baseline: (paneId: string, status: AgentStatus, askedAt: number) => void; drain: (paneId: string) => void };
   readonly waits: BackgroundWait;
+  /** the resting parents whose hc children work, and the agents that rested on an error of their own */
+  readonly childHold: ChildBackgroundHold;
+  readonly agentErrors: AgentErrorRest;
+  readonly statusNow: () => number;
+  /** tells each parent whose hold changed its status again (`read`: the panes a snapshot just read) */
+  readonly retellChildParents: (parents: ReadonlySet<string>, read?: readonly HerdrPane[]) => void;
+  /** whether the queue is told a pane's rest failed (status.ts queueRestFailed) */
+  readonly queueRestFailed: (paneId: string, status: AgentStatus, agent: string | null | undefined) => boolean;
   readonly cards: CardWaits;
   readonly ownStatus: ReturnType<typeof ownStatuses>;
   readonly verification: StatusVerification;
@@ -93,7 +103,11 @@ export function statusCollectorArgs(hub: StatusCollectorHub): Parameters<typeof 
         if (pane.terminal_id) roster.set(pane.terminal_id, roster.has(pane.terminal_id) ? null : pane.pane_id);
       }
       const projected = panes.map((pane) => ({ ...pane, agent_status: resting(pane.pane_id, pane.agent, pane.agent_status) }));
-      for (const pane of projected) if (pane.agent === "claude" || pane.agent === "opencode" || holdsTaskTurn(pane.agent)) hub.waits.seed(pane.pane_id, pane.agent_status);
+      const holdChanged = hub.childHold.sync(projected, hub.statusNow());
+      for (const pane of projected) {
+        hub.agentErrors.seen(pane.pane_id, pane.agent_status);
+        if (pane.agent === "claude" || pane.agent === "opencode" || holdsTaskTurn(pane.agent)) hub.waits.seed(pane.pane_id, pane.agent_status);
+      }
       const reported = projected.map((pane) => ({ ...pane, agent_status: alertStatus(pane.agent_status, waitingOn(pane.pane_id)) }));
       const reportedByPane = new Map(reported.map((pane) => [pane.pane_id, pane.agent_status]));
       const alerted = reported.map((pane) => ({ ...pane, agent_status: hub.cards.status(pane.pane_id, pane.agent_status) }));
@@ -132,7 +146,11 @@ export function statusCollectorArgs(hub: StatusCollectorHub): Parameters<typeof 
         // the tracker's remembered working is what its events already told the queue, and no reading of a new turn
         if (read || status !== "working") gate.baseline(pane.pane_id, status, askedAt);
         gate.drain(pane.pane_id);
+        const held = waitingOn(pane.pane_id);
+        options.onQueuePaneStatus?.(pane.pane_id, alertStatus(status, held), hub.queueRestFailed(pane.pane_id, status, pane.agent ?? null), held);
       }
+      // a known parent whose hold the snapshot changed (a working child it lists): told as a status of its own
+      hub.retellChildParents(holdChanged, projected);
     },
     onReconciled: (panes, refreshed) => {
       hub.verification.reconcile(panes);
@@ -141,16 +159,21 @@ export function statusCollectorArgs(hub: StatusCollectorHub): Parameters<typeof 
     },
     onResync: (panes, newer, askedAt) => {
       const projected = panes.map((pane) => ({ ...pane, agent_status: resting(pane.pane_id, pane.agent, pane.agent_status) }));
+      const holdChanged = hub.childHold.sync(projected, hub.statusNow());
       finishes.resync(completions, projected, newer);
       const settled = (pane: HerdrPane): AgentStatus => completions.current(pane.pane_id) ?? pane.agent_status;
       // read from a snapshot: one asked for before an Enter says nothing of its turn. A pane with an event since has it already
       for (const pane of panes) {
         if (!newer.has(pane.pane_id)) gate.baseline(pane.pane_id, settled(pane), askedAt);
         gate.drain(pane.pane_id);
+        const settledStatus = settled(pane);
+        const held = waitingOn(pane.pane_id);
+        options.onQueuePaneStatus?.(pane.pane_id, alertStatus(settledStatus, held), hub.queueRestFailed(pane.pane_id, settledStatus, pane.agent ?? null), held);
       }
       for (const pane of panes) if (!newer.has(pane.pane_id) && (pane.agent === "claude" || pane.agent === "opencode" || holdsTaskTurn(pane.agent))) hub.waits.status(pane.pane_id, settled(pane));
       const reportedByPane = new Map(panes.map((pane) => [pane.pane_id, alertStatus(settled(pane), waitingOn(pane.pane_id))]));
       push.resync(panes.map((pane) => ({ ...pane, agent_status: hub.cards.status(pane.pane_id, reportedByPane.get(pane.pane_id)!) })), newer, "local", reportedByPane);
+      hub.retellChildParents(holdChanged, projected);
     },
     onPaneEnded: (paneId) => {
       paneGone(paneId);
@@ -172,6 +195,8 @@ export function statusCollectorArgs(hub: StatusCollectorHub): Parameters<typeof 
       push.onTerminalsLost().catch(logPushError);
     },
     onPaneMoved: (from, to, status) => {
+      hub.childHold.moved(from, to);
+      hub.agentErrors.moved(from, to);
       // Keep the roster this reconcile reads in step with the move.
       for (const [terminal, pane] of alertRoster) {
         if (pane === from) alertRoster.set(terminal, to);
@@ -193,6 +218,7 @@ export function statusCollectorArgs(hub: StatusCollectorHub): Parameters<typeof 
       if (claudeFailHeld.has(from)) { claudeFailHeld.set(to, claudeFailHeld.get(from) ?? null); claudeFailHeld.delete(from); }
       try { options.seenMoved?.(from, to, renumber); }
       catch (error) { console.warn(`seen: could not carry the reads of ${from} to ${to}:`, error); }
+      options.onQueuePaneMoved?.(from, to);
       broadcastAll({ type: "pane-moved", from, to });
       // A provider's work is not a tracked agent resuming, nor does it answer a card managed here.
       const ownsQuestion = hub.ownStatus.tracks(from) || hub.cards.waiting(from);

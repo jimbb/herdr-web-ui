@@ -156,6 +156,8 @@ export async function readRawSnapshot(hub: RawSnapshotHub, current = hub.lifetim
     if (!remoteHc && agentRead.get(pane.pane_id) === read && pane.agent_status === "working" && restingClaude(pane.pane_id, pane.agent, "working") !== "working") restedOnTranscript.add(pane.pane_id);
   }
   options.openCodeState?.reconcile(named.panes, promptCheckpoint);
+  // every snapshot refreshes which pane is whose child: one unlinked or gone ends its parent's hold after the grace
+  hub.relinkChildren(named.panes);
   return named;
 }
 
@@ -201,6 +203,8 @@ export type RawSnapshotHub = {
   readonly restingClaude: (paneId: string, agent: string | null | undefined, status: AgentStatus) => AgentStatus;
   /** the newest read has given the card reads their roster */
   readonly knowRoster: () => void;
+  /** the panes a snapshot read, for the resting parents whose hc children work (child-background-hold.ts) */
+  readonly relinkChildren: (panes: readonly HerdrPane[]) => void;
   /** the number of this read, counted across every read of the hub */
   readonly nextTitleRead: () => number;
   /** the number of the newest read whose titles were applied */

@@ -301,7 +301,7 @@ function subscribe(hc: HcConnection, subscriptions: readonly HerdrSubscription[]
     };
     let timed = false;
     const tell = (change: Extract<CoreChange, { type: "status" }>) => {
-      if (statusPanes.has(change.terminal)) emit(STATUS_EVENT, { pane_id: change.terminal, agent_status: change.shown, agent: change.agent, core_status_time: timed ? change.core_status_time : undefined });
+      if (statusPanes.has(change.terminal)) emit(STATUS_EVENT, { pane_id: change.terminal, agent_status: change.shown, agent: change.agent, core_status_time: timed ? change.core_status_time : undefined, ...(change.agent_error === undefined ? {} : { agent_error: change.agent_error }) });
     };
     const deliver = (changes: readonly CoreChange[]) => {
       for (const change of changes) {

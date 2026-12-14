@@ -17,6 +17,8 @@ import { ClaudeTurnEnds } from "../agents/claude/claude-turn-ends.ts";
 import { CodexTurnEnds } from "../agents/codex/codex-turn-ends.ts";
 import { onServedStatus, servedSelection, servedStatus, servedTurnEnd } from "../approvals/codex.ts";
 import { startStatusCollector } from "../herdr-host/collector.ts";
+import { ChildBackgroundHold } from "./child-background-hold.ts";
+import { AgentErrorRest } from "./agent-error-rest.ts";
 import type { TurnEvent } from "../approvals/hub.ts";
 import { CompletionTracker } from "../panes/completion.ts";
 import { CopilotActivity } from "../panes/copilot-activity.ts";
@@ -122,6 +124,9 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
     observeHookAgent?: (paneId: string, kind: string | null) => void;
     /** runs each tick of the card reads (CARD_READ_MS) and returns how to stop them; tests tick by hand */
     cardTimer?: (tick: () => Promise<void>) => () => void;
+    /** every status the hub alerts, for the standalone agent queue's launcher (apps/host/services/agent-queue-bridge.ts) */
+    onQueuePaneStatus?: (paneId: string, status: AgentStatus, failed: boolean, held: boolean) => void;
+    onQueuePaneMoved?: (from: string, to: string) => void;
   };
   sessions: SessionManager;
   devices: DeviceStore;
@@ -227,8 +232,15 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
     return life !== undefined && counted !== undefined && sameGjc(counted, life) && gjcWaits.waiting(paneId);
   };
   const forgetGjcWait = (paneId: string): void => { gjcWaits.forget(paneId); gjcLives.delete(paneId); };
-  /** whether a pane at rest waits on background work: its agent tracker's wait, or GJC's */
-  const waitingOn = (paneId: string): boolean => waits.waiting(paneId) || gjcWaiting(paneId);
+  /** a resting parent whose hc children still work, and the grace after the last of them (child-background-hold.ts) */
+  let childHold: ChildBackgroundHold = lifetime.store(() => new ChildBackgroundHold(options.backgroundWait?.grace), next => { childHold = next; });
+  /** an agent that reported its own turn stopped on an error (herdr-core's `error` state, agy's executor error) */
+  let agentErrors: AgentErrorRest = lifetime.store(() => new AgentErrorRest(), next => { agentErrors = next; });
+  /** whether a pane at rest waits on background work: its agent tracker's wait, GJC's, or its working hc children */
+  const waitingOn = (paneId: string): boolean => waits.waiting(paneId) || gjcWaiting(paneId) || childHold.holds(paneId, statusNow());
+  /** a rest the queue is told failed: Codex's, Claude's or an agent's own error, never a pane at work or asking */
+  const queueRestFailed = (paneId: string, status: AgentStatus, agent: string | null | undefined): boolean =>
+    status !== "blocked" && status !== "working" && (codex.failed(paneId) || (agent === "claude" && claudeFailed.has(paneId)) || agentErrors.isFailed(paneId));
   /** herdr-core panes whose agent asks on screen what it did not report (apps/host/panes/card-waits.ts); read with state of their own, as a prompt watch is */
   let cardOpenCode: OpenCodePromptState = lifetime.store(() => new OpenCodePromptState(), next => { cardOpenCode = next; });
   let cardOmp: OmpLookups = lifetime.store(() => new Map(), next => { cardOmp = next; });
@@ -543,6 +555,8 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
       pending.status(paneId, queueStatus(paneId, status)); drainPending(paneId);
       waits.status(paneId, status);
       broadcastAll(paneStatus(paneId, status));
+      const held = waitingOn(paneId);
+      options.onQueuePaneStatus?.(paneId, alertStatus(status, held), false, held);
       alert(paneId, alertStatus(status, waits.waiting(paneId)));
       return;
     }
@@ -552,6 +566,8 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
     pending.status(paneId, queueStatus(paneId, status)); drainPending(paneId);
     waits.status(paneId, status);
     broadcastAll(paneStatus(paneId, status));
+    const held = waitingOn(paneId);
+    options.onQueuePaneStatus?.(paneId, alertStatus(status, held), true, held);
     alert(paneId, alertStatus(status, waits.waiting(paneId)));
     if (!toldFailures.has(paneId)) claudeFailedAlert(paneId);
   }
@@ -567,6 +583,7 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
   const snapshotHub: RawSnapshotHub = {
     options, lifetime, remoteHc, completions, lastPanes, agentRead, paneClosed, agentExited, agentChangedAt, agentLifetime, agentSession, agentNow, lettaTitled, lettaRests, eventAgent, heard, restedOnTranscript, stoppedOnHook, hookPrompts, copilotPrompted, droppedPrompts, lateClaudeFailure, toldClaudePrompts, toldFailures, codexAlertTurn, atRest, codexTurnOver, claudeLate, failedRests, handsChanged, sameLettaApproval, gjcChanged, hearClaude, restingClaude,
     knowRoster: () => { rosterKnown = true; },
+    relinkChildren: (panes) => retellChildParents(childHold.relink(panes, statusNow())),
     nextTitleRead: () => ++titleReads,
     get titleApplied() { return titleApplied; }, set titleApplied(next) { titleApplied = next; },
     get stopped() { return stopped; }, get codex() { return codex; }, get opencodeAgents() { return opencodeAgents; }, get omo() { return omo; }, get gjc() { return gjc; }, get letta() { return letta; }, get ownStatus() { return ownStatus; }, get claudeEnds() { return claudeEnds; }, get claudeAgents() { return claudeAgents; }, get plans() { return plans; }, get taskAgents() { return taskAgents; },
@@ -719,7 +736,12 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
     waits.running(paneId, background, null, false);
     if (turn) waits.status(paneId, status);
     broadcastAll(paneStatus(paneId, status, { background_tasks: background }));
-    if (turn || waits.waiting(paneId) !== held) alert(paneId, alertStatus(status, waits.waiting(paneId)));
+    if (turn || waits.waiting(paneId) !== held) {
+      const effective = alertStatus(status, waits.waiting(paneId));
+      const queueHeld = waitingOn(paneId);
+      options.onQueuePaneStatus?.(paneId, alertStatus(status, queueHeld), turn && rest === "failed" && status === "idle", queueHeld);
+      alert(paneId, effective);
+    }
     if (turn && rest === "failed" && status === "idle") push.onFailed(paneId).catch(logPushError);
   }
 
@@ -747,7 +769,12 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
       if (turn) gjcWaits.status(paneId, status);
     }
     broadcastAll(paneStatus(paneId, status, agent === "gjc" ? { background_tasks: background } : {}));
-    if (turn || gjcWaiting(paneId) !== held) alert(paneId, agent === "gjc" ? alertStatus(status, waitingOn(paneId)) : status);
+    if (turn || gjcWaiting(paneId) !== held) {
+      const queueHeld = agent === "gjc" ? waitingOn(paneId) : childHold.holds(paneId, statusNow());
+      const effective = agent === "gjc" ? alertStatus(status, waitingOn(paneId)) : status;
+      options.onQueuePaneStatus?.(paneId, agent === "gjc" ? effective : alertStatus(status, queueHeld), turn && rest === "failed" && status === "idle", queueHeld);
+      alert(paneId, effective);
+    }
     if (turn && rest === "failed" && status === "idle") push.onFailed(paneId).catch(logPushError);
   }
 
@@ -763,7 +790,12 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
     const status = completions.current(paneId);
     if (status === undefined) return;
     broadcastAll(paneStatus(paneId, status, { background_tasks: backgroundOf(paneId) }));
-    if (held) alert(paneId, alertStatus(status, waitingOn(paneId)));
+    if (held) {
+      const nextHeld = waitingOn(paneId);
+      const effective = alertStatus(status, nextHeld);
+      options.onQueuePaneStatus?.(paneId, effective, queueRestFailed(paneId, status, "gjc"), nextHeld);
+      alert(paneId, effective);
+    }
   }
 
   function claudeAgentsChanged(paneId: string, running: number, turnRunning: number, promptAt: number | null, resetHold = false, agent: string | null = null, settled = false, capped = true): void {
@@ -779,16 +811,28 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
     if (status === undefined) return;
     // a pane whose gjc transcript is read shows GJC's count: a Claude or OpenCode session that held it before counts nothing there
     broadcastAll(paneStatus(paneId, status, { background_tasks: gjc.tracks(paneId) ? gjc.backgroundOf(paneId) : running }));
-    if (changed) alert(paneId, alertStatus(status, waits.waiting(paneId)));
-    if (changed) claudeFailHeldEnds(paneId);
+    if (changed) {
+      const effective = alertStatus(status, waits.waiting(paneId));
+      const queueHeld = waitingOn(paneId);
+      options.onQueuePaneStatus?.(paneId, alertStatus(status, queueHeld), queueRestFailed(paneId, status, agentNow.get(paneId) ?? null), queueHeld);
+      alert(paneId, effective);
+      claudeFailHeldEnds(paneId);
+    }
   }
 
   function waitsRanOut(): void {
+    // a resting parent's grace after its last busy child ran out: its hold ends, told as any wait's end
+    retellChildParents(childHold.expire(statusNow()));
     for (const paneId of [...waits.tick(), ...gjcWaits.tick().filter((paneId) => gjcLives.has(paneId))]) {
       const status = completions.current(paneId);
       if (status === undefined) continue;
+      // a child whose own wait ended no longer holds its parent but for the grace
+      retellChildParents(childHold.status(paneId, status, statusNow(), waits.waiting(paneId) || gjcWaiting(paneId)));
       broadcastAll(paneStatus(paneId, status));
-      alert(paneId, alertStatus(status, waitingOn(paneId)));
+      const held = waitingOn(paneId);
+      const effective = alertStatus(status, held);
+      options.onQueuePaneStatus?.(paneId, effective, queueRestFailed(paneId, status, agentNow.get(paneId) ?? null), held);
+      alert(paneId, effective);
       claudeFailHeldEnds(paneId);
     }
   }
@@ -805,7 +849,7 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
 
   let bridgeAgents: AgentNews = lifetime.store(() => new AgentNews(), next => { bridgeAgents = next; });
 
-  function onStatus(paneId: string, read: AgentStatus, agent: string | null, replay?: { before: AgentStatus; agent: string | null; askedAt?: number }, time?: CoreStatusTime): void {
+  function onStatus(paneId: string, read: AgentStatus, agent: string | null, replay?: { before: AgentStatus; agent: string | null; askedAt?: number }, time?: CoreStatusTime, error?: string): void {
     lifetime.observe();
     // Provider aliases of a recognized OmO are not a change of agent; a shell or another kind is.
     options.observeHookAgent?.(paneId, agent !== null && OMO_ALIASES.includes(agent) && omo.runs(paneId) ? "omo" : agent);
@@ -879,7 +923,7 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
       waits.forget(paneId);
       return;
     }
-    reportStatus(paneId, raw, agent, { askedAt: replay?.askedAt, time });
+    reportStatus(paneId, raw, agent, { askedAt: replay?.askedAt, time, error });
   }
 
   /**
@@ -974,8 +1018,11 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
   });
 
   /** `askedAt`: a status replayed from a snapshot asked for then, which the queue takes as that snapshot (`pending.baseline`) */
-  function reportStatus(paneId: string, raw: AgentStatus, agent: string | null, { askedAt, time }: { askedAt?: number | undefined; time?: CoreStatusTime | undefined } = {}): void {
+  function reportStatus(paneId: string, raw: AgentStatus, agent: string | null, { askedAt, time, error }: { askedAt?: number | undefined; time?: CoreStatusTime | undefined; error?: string | undefined } = {}): void {
     const valid = lifetime.capture();
+    const agentError = agentErrors.status(paneId, raw, error);
+    // a child at rest that waits on background work of its own still holds its parent; a hold of its own children does already
+    const changedParents = childHold.status(paneId, raw, statusNow(), waits.waiting(paneId) || gjcWaiting(paneId));
     const told = toldFailures.get(paneId);
     if (told !== undefined) {
       // after resting on its failure the agent works or asks again: that failure is over
@@ -993,7 +1040,7 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
     const claudeFailedNow = claudeEnd === "failed" && !claudeFailed.has(paneId);
     if (claudeFailedNow) claudeFailed.add(paneId);
     const claudeAnswered = claudeEnd === "answered" && claudeFailed.delete(paneId);
-    const failedRest = (codex.failed(paneId) || (agent === "claude" && claudeFailed.has(paneId))) && raw !== "blocked";
+    const failedRest = (codex.failed(paneId) || (agent === "claude" && claudeFailed.has(paneId)) || agentError.failed) && raw !== "blocked";
     const status = completions.observe(paneId, failedRest || claudeAnswered ? "idle" : raw, ownStatus.wrapper(paneId)?.agent ?? agent, failedRest ? "failed" : claudeAnswered ? "answered" : undefined);
     if (askedAt === undefined) pending.status(paneId, queueStatus(paneId, status)); else pending.baseline(paneId, queueStatus(paneId, status), askedAt);
     drainPending(paneId);
@@ -1007,7 +1054,10 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
     } else waits.forget(paneId);
     const tell = (): void => {
       broadcastAll(paneStatus(paneId, status, { ...(tracker !== null ? { background_tasks: tracker.countOf(paneId) } : {}), ...(time ? { core_status_time: time } : {}) }));
-      alert(paneId, alertStatus(status, waitingOn(paneId)));
+      const held = waitingOn(paneId);
+      const effective = alertStatus(status, held);
+      options.onQueuePaneStatus?.(paneId, effective, failedRest, held);
+      alert(paneId, effective);
       notifyToldFailure(paneId);
     };
     if (!stopped && agent === "codex" && codexTurnOver(status) && !ownStatus.wraps(paneId) && codex.turnOf(paneId) !== undefined) {
@@ -1022,13 +1072,28 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
           if (!stopped && valid() && codex.turnOf(paneId) === turn && completions.current(paneId) === status) tell();
         });
     } else tell();
+    retellChildParents(changedParents);
     if (claudeFailedNow && status === "idle" && !toldFailures.has(paneId)) claudeFailedAlert(paneId);
+    else if (agentError.alert && status === "idle") push.onFailed(paneId).catch(logPushError);
     if (claudeEnd === "answered") claudeEnds.settled(paneId);
     if (!stopped && tracker === opencodeAgents && opencodeAgents.sessionOf(paneId)?.live !== true) {
       const begun = opencodeAgents.beginRead();
       void paneGet(paneId).then((pane) => { if (!stopped && valid() && opencodeAgents.ensure(pane, begun)) void opencodeAgents.poll(paneId); }).catch(() => undefined);
     }
     if (!stopped && tracker === taskAgents && taskAgents.stale(paneId)) void paneGet(paneId).then((pane) => { if (!stopped && valid()) void taskAgents.track(pane); }).catch(() => undefined);
+  }
+
+  /** `read`: the panes a snapshot just read, for a parent no event or earlier read told of yet */
+  function retellChildParents(parents: ReadonlySet<string>, read: readonly HerdrPane[] = []): void {
+    for (const parentId of parents) {
+      const status = completions.current(parentId) ?? lastPanes.get(parentId)?.agent_status ?? read.find((pane) => pane.pane_id === parentId)?.agent_status;
+      if (status === undefined) continue;
+      broadcastAll(paneStatus(parentId, status));
+      const held = waitingOn(parentId);
+      const effective = alertStatus(status, held);
+      options.onQueuePaneStatus?.(parentId, effective, queueRestFailed(parentId, status, agentNow.get(parentId) ?? lastPanes.get(parentId)?.agent ?? null), held);
+      alert(parentId, effective);
+    }
   }
 
   /**
@@ -1178,6 +1243,8 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
       pending.status(paneId, queueStatus(paneId, status)); drainPending(paneId);
       waits.status(paneId, status);
       broadcastAll(paneStatus(paneId, status));
+      const held = waitingOn(paneId);
+      options.onQueuePaneStatus?.(paneId, alertStatus(status, held), false, held);
       alert(paneId, status);
       return;
     }
@@ -1190,6 +1257,8 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
     pending.status(paneId, queueStatus(paneId, status)); drainPending(paneId);
     waits.status(paneId, status);
     broadcastAll(paneStatus(paneId, status));
+    const held = waitingOn(paneId);
+    options.onQueuePaneStatus?.(paneId, alertStatus(status, held), true, held);
     alert(paneId, status);
     if (toldFailures.has(paneId)) notifyToldFailure(paneId);
     else push.onFailed(paneId).catch(logPushError);
@@ -1197,6 +1266,8 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
 
   let verification: StatusVerification = lifetime.store(() => new StatusVerification(), next => { verification = next; });
   function paneGone(paneId: string): void {
+    retellChildParents(childHold.gone(paneId, statusNow()));
+    agentErrors.clear(paneId);
     copilotActivity.forget(paneId);
     cards.forget(paneId);
     forgetPromptAsking(paneId);
@@ -1246,7 +1317,7 @@ export function createStatusHub<Owner, Lease>({ options, sessions, devices, pref
   };
   const collector = startStatusCollector(...statusCollectorArgs({
     onStatus, sessions, broadcastAll, completions, paneStatus, alert, waitingOn, resting, push, logPushError, alertRoster, options, machines, finishes, paneGone, codexAlertTurn, toldFailures, toldClaudePrompts, claudeFailed, stoppedOnHook, hookPrompts, copilotPrompted, droppedPrompts, lateClaudeFailure, claudeFailHeld, paneMoved, rawSnapshot, gate,
-    get waits() { return waits; }, get cards() { return cards; }, get ownStatus() { return ownStatus; }, get verification() { return verification; }, get bridgeAgents() { return bridgeAgents; }, get codex() { return codex; }, get claudeEnds() { return claudeEnds; }, get stopped() { return stopped; },
+    get waits() { return waits; }, get childHold() { return childHold; }, get agentErrors() { return agentErrors; }, statusNow, retellChildParents, queueRestFailed, get cards() { return cards; }, get ownStatus() { return ownStatus; }, get verification() { return verification; }, get bridgeAgents() { return bridgeAgents; }, get codex() { return codex; }, get claudeEnds() { return claudeEnds; }, get stopped() { return stopped; },
     get holderLostAt() { return holderLostAt; }, set holderLostAt(next) { holderLostAt = next; },
   }));
   if (!remoteHc) {
