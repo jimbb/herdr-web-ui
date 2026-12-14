@@ -125,18 +125,19 @@ describe("the demo's session state", () => {
     assert.equal(snapshot.herdr_lifetime, `demo-${(await call("/api/machines")).body.machines.find((machine: any) => machine.kind === "local").id}`);
   });
 
-  it("streams the PC, then the preferences, then a new workspace to an event source", async () => {
+  it("streams the PC, then the preferences and the agent queue, then a new workspace to an event source", async () => {
     const source = new page.EventSource("http://demo.test/api/machines/events") as EventTarget & { close(): void };
     const events: Frame[] = [];
     let wake: () => void = () => undefined;
     source.addEventListener("message", (event) => { events.push(JSON.parse(String((event as MessageEvent).data))); wake(); });
     const reach = (count: number) => Promise.race([new Promise<void>((resolve) => { wake = () => { if (events.length >= count) resolve(); }; wake(); }), Bun.sleep(WAIT_MS).then(() => Promise.reject(new Error(`fewer than ${count} events within ${WAIT_MS} ms`)))]);
-    await reach(2);
-    assert.deepEqual(events.slice(0, 2).map((event) => event.type), ["machines", "preferences"]);
-    assert.deepEqual(events[1]!.preferences, (await call("/api/preferences")).body);
-    const made = (await send("/api/workspace/create", { cwd: "/home/demo/pin-events", label: "pin-events" })).body;
     await reach(3);
-    const local = events[2]!.machines.find((machine: any) => machine.kind === "local");
+    assert.deepEqual(events.slice(0, 3).map((event) => event.type), ["machines", "preferences", "agent-queue"]);
+    assert.deepEqual(events[1]!.preferences, (await call("/api/preferences")).body);
+    assert.deepEqual(events[2]!.queue, (await call("/api/queue")).body);
+    const made = (await send("/api/workspace/create", { cwd: "/home/demo/pin-events", label: "pin-events" })).body;
+    await reach(4);
+    const local = events[3]!.machines.find((machine: any) => machine.kind === "local");
     assert.ok(local.snapshot.workspaces.some((workspace: any) => workspace.workspace_id === made.workspace_id));
     source.close();
     assert.ok(new page.EventSource("/api/other-stream") instanceof PageEventSource);
