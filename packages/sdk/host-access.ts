@@ -52,6 +52,8 @@ export interface HealthInfo {
   herdr_core?: HerdrCoreFacts;
   /** a driving owner only; absent from an older server */
   herdr_runtime?: HerdrRuntimeFacts;
+  /** true while the standalone agent-queue service answers through this server (a full-access device only) */
+  agent_queue?: boolean;
 }
 
 export function createAccessRequests(http: HostHttp) {

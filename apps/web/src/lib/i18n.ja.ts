@@ -17,6 +17,7 @@ import { SETUP_JA } from "./i18n/setup.ja.ts";
 import { GUIDE_JA } from "./i18n/guide.ja.ts";
 import { UPDATES_JA } from "./i18n/updates.ja.ts";
 import { PALETTE_JA } from "./i18n/palette.ja.ts";
+import { QUEUE_JA } from "./i18n/queue.ja.ts";
 import { RELAY_JA } from "./i18n/relay.ja.ts";
 import { DASHBOARD_JA } from "./i18n/dashboard.ja.ts";
 import { RUNTIME_MOVE_JA } from "./i18n/runtime-move.ja.ts";
@@ -35,6 +36,7 @@ import { APP_NAMES_JA } from "./i18n/app-names.ts";
  * in English. Placeholders in braces keep their English names.
  */
 const BASE: Record<string, string> = {
+  "Agent Queue": "エージェントキュー",
   "Device {number}": "デバイス {number}",
   "Last used {date}": "最終使用日 {date}",
   "Last use unknown": "使用履歴なし",
@@ -776,6 +778,7 @@ export const JA_PARTS: Record<string, Record<string, string>> = {
   guide: GUIDE_JA,
   updates: UPDATES_JA,
   palette: PALETTE_JA,
+  queue: QUEUE_JA,
   relay: RELAY_JA,
   dashboard: DASHBOARD_JA,
   "runtime-move": RUNTIME_MOVE_JA,

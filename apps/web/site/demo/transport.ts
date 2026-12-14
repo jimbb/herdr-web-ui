@@ -4,6 +4,7 @@ import { type SseListener, sseListeners, readRoster, preferences, chats, convers
 import { now, finishDemoTurn } from "./turns.ts";
 import { route } from "./pcRoutes.ts";
 import { DemoSocket } from "./socket.ts";
+import { demoQueueSnapshot } from "./queue.ts";
 
 // the client reads this to know it is the demo (apps/web/src/lib/demo.ts)
 Reflect.set(window, "__ovisDemo", true);
@@ -34,6 +35,7 @@ class DemoEventSource extends EventTarget {
       this.onopen?.(new Event("open"));
       this.listener(new MessageEvent("message", { data: JSON.stringify({ type: "machines", machines: readRoster() } satisfies MachineEvent) }));
       this.listener(new MessageEvent("message", { data: JSON.stringify({ type: "preferences", preferences } satisfies MachineEvent) }));
+      this.listener(new MessageEvent("message", { data: JSON.stringify({ type: "agent-queue", queue: demoQueueSnapshot() } satisfies MachineEvent) }));
     }, 30);
   }
   close(): void { this.readyState = 2; sseListeners.delete(this.listener); }

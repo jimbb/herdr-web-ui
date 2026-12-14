@@ -196,10 +196,14 @@ export function deliverFirstMessage(paneId: string, by: DemoSocket | null = null
   return true;
 }
 
+/** told each finished demo turn's pane (the demo queue's running task ends with it, queue.ts) */
+export const demoTurnFinished = new Set<(paneId: string) => void>();
+
 export function finishDemoTurn(paneId: string, status: "idle" | "done" = "done"): void {
   replying.delete(paneId);
   if (!paneOf(paneId)) return;
   setStatus(paneId, status);
+  for (const listener of demoTurnFinished) listener(paneId);
   if (deliverFirstMessage(paneId)) return;
   for (const socket of [...sockets].sort((a, b) => a.pendingOrder(paneId) - b.pendingOrder(paneId))) {
     if (socket.drainPending(paneId)) break;

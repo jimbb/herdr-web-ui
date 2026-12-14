@@ -150,6 +150,8 @@ let adapterSocket: string | null = null;
 let reached: { socket: string; pid: number } | null = null;
 
 let terminalEnvironment: Record<string, string> = {};
+/** the environment this PC's terminals get from its login shell: what a terminal the agent queue runs in a closed space takes */
+export async function coreTerminalEnv(): Promise<Record<string, string>> { return { ...terminalEnvironment }; }
 /** the run of the server's core that is current: what an earlier run found of its core is dropped */
 let run = 0;
 let facts: Promise<void> = Promise.resolve();

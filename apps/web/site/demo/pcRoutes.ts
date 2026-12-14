@@ -17,6 +17,7 @@ import agentsFixture from "./fixtures/agents.json";
 import { error, json, noStore, noContent, demoOk, readOnly, bodyOf, layoutBodyOf } from "./respond.ts";
 import { snapshot, sockets, ago, emitSse, demoRelayServerId, readSnapshot, local, integrationsFixture, keyOfPane, promptId, BACKGROUND_TASKS, demoSecurity, DEMO_SECURITY_FACTS, DEMO_RUNTIME_FACTS, orderOf, machines, verifySourceBoot, note, orderControl, readRoster, preferences, changePreferences, rotateRelayIdentity, repositories, structureChanged, worktreeMetadata } from "./state.ts";
 import { promptOpen, outcomesByPane, paneCommandRows } from "./turns.ts";
+import { queueRoute } from "./queue.ts";
 import { PLUGINS, closeDemoWorkspaces, createDemoWorkspace, paneRoute } from "./paneRoutes.ts";
 
 const DEMO_CLAUDE_STORE = "de000000000000000000c1ad";
@@ -270,11 +271,11 @@ export async function route(url: URL, method: string, init: RequestInit | undefi
     if (query.get("scope") === "bridge") {
       if (variant === "loading") return await new Promise<Response>(() => undefined);
       if (variant === "error") return error("server_unavailable", "The demo server is not answering.", 503);
-      return noStore({ ok: true, auth, bridge_protocol: 1, relay: demoRelayStatus(), ...facts, ...DEMO_RUNTIME_FACTS });
+      return noStore({ ok: true, auth, bridge_protocol: 1, relay: demoRelayStatus(), ...facts, ...DEMO_RUNTIME_FACTS, agent_queue: true });
     }
     // the LAN warning is drawn only where a real server would send it: an other-address bind, no token, nothing paired
     const lan = variant === "unknown" ? { lan_exposure: { host: "0.0.0.0" } } : {};
-    return noStore({ ok: true, herdr: { version: "0.9.0", protocol: 22, terminal_attach: true }, auth, relay: demoRelayStatus(), ...lan, ...facts, ...DEMO_RUNTIME_FACTS, web_ui: { boot_id: orderOf(local.id).epoch, revision: null } });
+    return noStore({ ok: true, herdr: { version: "0.9.0", protocol: 22, terminal_attach: true }, auth, relay: demoRelayStatus(), ...lan, ...facts, ...DEMO_RUNTIME_FACTS, agent_queue: true, web_ui: { boot_id: orderOf(local.id).epoch, revision: null } });
   }
   if (path === "/api/devices/pair/start") {
     if (demoAuth.role === "watch") return readOnly();
@@ -339,6 +340,7 @@ export async function route(url: URL, method: string, init: RequestInit | undefi
     return json({ machines: roster });
   }
   if (path === "/api/seen") return method === "POST" ? noContent() : noStore({ finishes: [] });
+  if (path === "/api/queue" || path.startsWith("/api/queue/")) return queueRoute(path, method, init, input, demoSecurity() === "watch" || demoAuth.role === "watch");
   if (path === "/api/preferences") {
     if (method === "GET") return noStore(preferences);
     if (method !== "PUT") return error("method_not_allowed", "Use GET or PUT /api/preferences", 405);

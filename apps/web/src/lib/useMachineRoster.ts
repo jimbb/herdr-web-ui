@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type RefObject, type SetStateAction } from "react";
 import type { DevicePairedEvent, DeviceRemovedEvent, Machine, MachineEvent, PendingKey, RelayPairingRequest, RemotePairingRequest } from "../../../../packages/protocol/machines.ts";
+import type { QueueSnapshot } from "../../../../packages/protocol/agent-queue.ts";
 import type { ServerMessage } from "../../../../packages/protocol/protocol.ts";
 import { useDesktopRoster } from "./account/useDesktopRoster.ts";
 import { ApiError } from "@ovis/sdk/host";
@@ -291,7 +292,7 @@ function shownAfter(previous: Machine[], answer: RosterAnswer): Machine[] {
   return sameData(previous, next) ? previous : next;
 }
 
-export function useRosterEvents({ onPaneMoved, machineSessions, locked, onRosterStream, receivePreferencesRef, ledger, recovery, onRoster, reorderCoordinator, setMachines, rosterIn, setMachineRosterLoaded, machinesRef, onPaneStatus, onPaneExited, onTerminalsLost, followFocusRef, selectionRef, splitShownRef, splitRef, pendingLink, selectionHint, setSelectedPaneId, setNotificationViewTarget, setTerminalPeek, setAutoSelected, scheduleRefetch, preferencesResubscribedRef, preferencesDisconnectedRef, preferencesClosedRef, dropIn, chime, setPairedNotices, setRelayPairings, setRemotePairings, setRemovedNotices, setPendingKeys, getTakeNotificationTargetRef }: {
+export function useRosterEvents({ onAgentQueue, onPaneMoved, machineSessions, locked, onRosterStream, receivePreferencesRef, ledger, recovery, onRoster, reorderCoordinator, setMachines, rosterIn, setMachineRosterLoaded, machinesRef, onPaneStatus, onPaneExited, onTerminalsLost, followFocusRef, selectionRef, splitShownRef, splitRef, pendingLink, selectionHint, setSelectedPaneId, setNotificationViewTarget, setTerminalPeek, setAutoSelected, scheduleRefetch, preferencesResubscribedRef, preferencesDisconnectedRef, preferencesClosedRef, dropIn, chime, setPairedNotices, setRelayPairings, setRemotePairings, setRemovedNotices, setPendingKeys, getTakeNotificationTargetRef }: {
   machineSessions: MachineSessionRegistry;
   locked: boolean | null;
   onRosterStream: (update: RosterStreamUpdate, pollingOnly?: boolean) => void;
@@ -332,6 +333,8 @@ export function useRosterEvents({ onPaneMoved, machineSessions, locked, onRoster
   setRemotePairings: (pairings: readonly RemotePairingRequest[]) => void;
   setRemovedNotices: Dispatch<SetStateAction<readonly DeviceRemovedEvent[]>>;
   getTakeNotificationTargetRef: () => RefObject<(target: NotificationTarget) => void>;
+  /** the standalone agent queue's snapshot, as this PC's event stream tells it */
+  onAgentQueue?: (queue: QueueSnapshot) => void;
 }) {
   useCloseSessionsWhenLocked(machineSessions, locked);
   // The local socket watches every PC, even when no terminal is selected; older servers use SSE.
@@ -425,6 +428,7 @@ export function useRosterEvents({ onPaneMoved, machineSessions, locked, onRoster
       if (payload.type === "remote-pairings") { setRemotePairings(payload.pairings); return; }
       if (payload.type === "device-removed") { setRemovedNotices((list) => withPairedNotice(list, payload)); return; }
       if (payload.type === "pending-redemptions") { setPendingKeys(payload.pending); return; }
+      if (payload.type === "agent-queue") { onAgentQueue?.(payload.queue); return; }
       if (payload.type === "machines") {
         // the rows it gave, and the whole list as it will be shown: the statuses heard during its read on them
         const rows = answer === undefined ? payload.machines.filter((machine) => !kept.has(machine.id)) : pageRoster([...answer.rows]);

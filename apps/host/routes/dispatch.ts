@@ -2,6 +2,7 @@ import { machineFailure, machineLayoutReason } from "../services/machines/machin
 import type { createCore, SocketData } from "../core/index.ts";
 import { isSecureRequest } from "../services/access/auth.ts";
 import type { TailnetNodes } from "../services/access/tailnet-nodes.ts";
+import { handleAgentQueueRequest, type AgentQueueBridgeLike } from "../services/agent-queue-bridge.ts";
 import type { AgentInstaller } from "../panes/agent-catalog-install.ts";
 import type { EventStreamBudget } from "./machine-api.ts";
 import type { RelayReceiptIds } from "../services/machines/machine-relay.ts";
@@ -59,6 +60,7 @@ import { handlePushRequest } from "../services/notify/push-requests.ts";
 type PortalStartup = { ok: true } | { ok: false; error: unknown };
 
 export interface RequestServices {
+  readonly agentQueue: AgentQueueBridgeLike | null;
   readonly runtimeMove: MoveService | null;
   readonly relay: RelayService;
   readonly relayReceiptIds: RelayReceiptIds;
@@ -166,8 +168,15 @@ export interface ServerContext {
 /** the route groups in the order handleRequest asks them */
 const ROUTE_GROUPS: readonly ((route: RouteRequest) => RouteAnswer | Promise<RouteAnswer>)[] = [
   pcRoutes, deviceRoutes, updateRoutes, accountRoutes, serviceRoutes, usageRoutes, notifyRoutes, healthRoutes, runtimeRoutes, moveSuggestionRoutes,
-  localRoutes, askedRoutes,
+  localRoutes, askedRoutes, queueRoutes,
 ];
+
+/** The standalone agent-queue service's proxy (apps/host/services/agent-queue-bridge.ts), behind Ovis's own sign-in and gates. */
+function queueRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer> {
+  const { request, pathname, ctx } = route;
+  if (pathname !== "/api/queue" && !pathname.startsWith("/api/queue/")) return NO_ROUTE;
+  return handleAgentQueueRequest(request, pathname, ctx, ctx.services.agentQueue).then((answer) => answer ?? NO_ROUTE);
+}
 
 export async function handleRequest(request: Request, ctx: ServerContext): Promise<Response | undefined> {
   const { options, requestLog, portalStartupResult, portalStartup } = ctx.services;

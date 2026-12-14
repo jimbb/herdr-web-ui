@@ -40,6 +40,8 @@ export interface AppActions {
   connectPc: (machine: Machine, update?: boolean) => void;
   toggleSidebar: () => void;
   inboxMode: { on: boolean; go: () => void } | null;
+  /** opens the Agent Queue; null where the standalone agent-queue service is not offered */
+  openQueue: (() => void) | null;
   openSidebarFilter: () => void;
   /**
    * Sort workspaces by name: herdr's own workspace order on the PC rewritten once, A to Z with the pinned ones first

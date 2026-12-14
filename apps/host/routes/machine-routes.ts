@@ -27,7 +27,7 @@ const OTHER_MACHINE_FILES = /^\/api\/(?:fs\/|pane\/(?:files|docs|image)$|workspa
 /** Another PC's files, this PC as another server's bridge, its PCs and their links, and the sockets: the terminal's and the agent link's. */
 export function pcRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer> {
   const { request, url, headers, ctx, target, permissions, access, bridgeAuthorized, ownWindow, windowCredential, profileRoster, engineRefusal, pathname } = route;
-  const { options, token, bootId, devices, preferences, herdrSidebar, browserSnapshot, seen } = ctx.services;
+  const { options, token, bootId, devices, preferences, herdrSidebar, browserSnapshot, seen, agentQueue } = ctx.services;
   const { sidecar, clientSnapshot, machines } = ctx.services.core;
   // the panes' files are on another machine: this disk's would be shown, listed, diffed or written as theirs,
   // so what is read there is read there (herdr-core/machine-files.ts), and the rest is refused
@@ -82,7 +82,7 @@ export function pcRoutes(route: RouteRequest): RouteAnswer | Promise<RouteAnswer
       ctx.timeout(request, target.timeoutSeconds);
       const { issuedKey, pairings } = eventSubscription(route, pathname === "/api/machines/events");
       const response = await handleMachineRequest(request, machines, {
-        target, preferences, herdrSidebar, seen, pairings, relayBudget: ctx.relayBodyBudget,
+        target, preferences, herdrSidebar, seen, pairings, ...(agentQueue ? { agentQueue } : {}), relayBudget: ctx.relayBodyBudget,
         readOnly: permissions.readOnly, owner: permissions.owner, ownWindow: windowCredential,
         onRevoke: permissions.streamLifetime(devices), accountOpensAll: devices.opensAll(), source: devices, ovisPort: ctx.port,
       });
@@ -118,7 +118,7 @@ function eventSubscription(route: RouteRequest, issue: boolean) {
 
 async function terminalSocket(route: RouteRequest, machineId: string | null): Promise<Response | undefined> {
   const { request, pathname, url, headers, ctx, permissions, access, bridgeAuthorized, windowCredential, loopback, requestIngress } = route;
-  const { options, token, preferences, herdrSidebar, browserSnapshot, seen } = ctx.services;
+  const { options, token, preferences, herdrSidebar, browserSnapshot, seen, agentQueue } = ctx.services;
   const { machines } = ctx.services.core;
   const { deviceId, readOnly } = permissions;
   setRequestRoute(pathname);
@@ -156,6 +156,7 @@ async function terminalSocket(route: RouteRequest, machineId: string | null): Pr
   if (events?.issuedKey) headers.append("set-cookie", streamCookie(events.issuedKey, isSecureRequest(request)));
   const machineEvents = machines && events ? {
     manager: machines, preferences, herdrSidebar, seen, pairings: events.pairings,
+    ...(agentQueue ? { agentQueue } : {}),
     ...machineVisibility(machines, windowCredential),
   } : undefined;
   const managedReceipts = options.bridgeOnly === true && ctx.peer.kind !== "relay" && bearerMatches(request, token);

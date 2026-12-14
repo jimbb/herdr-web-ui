@@ -37,7 +37,7 @@ function agentModelsHandler(detector: AgentDetector): ReturnType<typeof createAg
 /** The handlers asked in turn, each answering only the paths it knows, with the routes between them. */
 export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
   const { request, url, pathname, ctx, access, bridgeAuthorized, forwarded, requestHost, client, readOnly } = route;
-  const { options, agentDetector, agentOffered, agentInstaller, openCodeState, approvals, piReader, orderSequence } = ctx.services;
+  const { options, agentDetector, agentOffered, agentInstaller, openCodeState, approvals, piReader, orderSequence, agentQueue } = ctx.services;
   const { serialize, settleAfterTyping, personTyped, machines, agents } = ctx.services.core;
   // A PC proxy sends its full token for watchers too, with an opt-out from profile refresh.
   const checkAgentProfile = !readOnly && url.searchParams.get("profile-recheck") !== "0";
@@ -118,7 +118,11 @@ export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
   const interaction = agents.interaction({
     serialize, readOnly, openCodeState, approvals,
     claudeTranscript: paneId => claudeAgents.sessionOf(paneId)?.path ?? null,
-    ...(options.telemetry ? { onAnswering: (paneId: string) => options.telemetry!.answering(paneId) } : {}),
+    ...(options.telemetry || agentQueue ? { onAnswering: (paneId: string) => {
+      const counted = options.telemetry?.answering(paneId);
+      // an answered card frees a queue task's prompt that waited behind it, and the task no longer needs you
+      return (way) => { counted?.(way); if (way !== null) agentQueue?.onPanePromptAnswered?.(paneId); };
+    } } : {}),
   });
   const modelResponse = await handlePaneModelRequest(request, url, pathname, {
     control: paneId => interaction.model(paneId, request.signal), readOnly, inTerminal: interaction.terminalModelReason,

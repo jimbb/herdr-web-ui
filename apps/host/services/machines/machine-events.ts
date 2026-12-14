@@ -1,5 +1,6 @@
 /** The authorized machine event document, shared by SSE and the terminal WebSocket. */
 import type { DevicePairedEvent, DevicePairedSeenEvent, DeviceRemovedEvent, PendingRedemptionsEvent, Machine, MachineEvent, RelayPairingsEvent, RemotePairingsEvent } from "../../../../packages/protocol/machines.ts";
+import type { QueueSnapshot } from "../../../../packages/protocol/agent-queue.ts";
 import type { AgentRowTokens } from "../../../../packages/protocol/pane-tokens.ts";
 import type { SharedPreferences } from "../../../../packages/protocol/preferences.ts";
 import type { SeenFinish } from "../../../../packages/protocol/seen.ts";
@@ -19,6 +20,8 @@ export interface MachineEventDocument {
   preferences?: { get(): SharedPreferences; subscribe(listener: (preferences: SharedPreferences) => void): () => void } | undefined;
   herdrSidebar?: { get(): AgentRowTokens | null; subscribe(listener: (agents: AgentRowTokens | null) => void): () => void } | undefined;
   seen?: { list(): SeenFinish[]; subscribe(listener: (finish: SeenFinish) => void): () => void } | undefined;
+  /** the standalone agent queue's snapshot, as its bridge last read it (apps/host/services/agent-queue-bridge.ts) */
+  agentQueue?: { cachedSnapshot(): QueueSnapshot | null; subscribe(listener: (queue: QueueSnapshot) => void): () => void } | undefined;
   /** Filtered for the authenticated device and browser at the transport's admission boundary. */
   pairings?: { subscribe(listener: (event: DevicePairedEvent | DevicePairedSeenEvent | DeviceRemovedEvent | RelayPairingsEvent | RemotePairingsEvent | PendingRedemptionsEvent) => void): () => void } | undefined;
   /**
@@ -35,7 +38,7 @@ export function machineVisibility(manager: Pick<MachineManager, "ownWindowDrives
 }
 
 /** Initial documents and subsequent invalidations use exactly the same redaction on either transport. */
-export function subscribeMachineEvents({ manager, preferences, herdrSidebar, seen, pairings, hidden }: MachineEventDocument, send: (event: MachineEvent) => void): () => void {
+export function subscribeMachineEvents({ manager, preferences, herdrSidebar, seen, pairings, agentQueue, hidden }: MachineEventDocument, send: (event: MachineEvent) => void): () => void {
   const stops: Array<() => void> = [];
   let active = true;
   let lastRoster: string | null = null;
@@ -86,6 +89,11 @@ export function subscribeMachineEvents({ manager, preferences, herdrSidebar, see
       const shown = (finish: SeenFinish): boolean => !hidden?.(finish.pc);
       tell({ type: "seen", finishes: seen.list().filter(shown) });
       stops.push(seen.subscribe((finish) => { if (shown(finish)) tell({ type: "seen", finishes: [finish] }); }));
+    }
+    if (agentQueue) {
+      stops.push(agentQueue.subscribe((queue) => tell({ type: "agent-queue", queue })));
+      const initial = agentQueue.cachedSnapshot();
+      if (initial !== null) tell({ type: "agent-queue", queue: initial });
     }
     if (pairings) stops.push(pairings.subscribe(tell));
     return stop;

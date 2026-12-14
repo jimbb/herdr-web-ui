@@ -108,6 +108,9 @@ export interface AppActionInputs {
   inMode: boolean;
   drawerBlocked: { readonly current: boolean };
   inboxMode: { on: boolean; go: () => void } | null;
+  /** the Agent Queue, where the standalone agent-queue service answers (lib/agentQueue.ts useAgentQueue) */
+  queueSupported: boolean;
+  setQueueOpen: (open: boolean | string) => void;
 }
 
 /** The app's actions (keys, palette, menus, the sidebar) over App's state, built once per change of what they read. */
@@ -117,7 +120,7 @@ export function useAppActions({
   setSessionHistory, setWorktreeFor, tabStripMounted, appLayout, requestRename, requestCloseTab, selectionRef, movingPanes, selectTarget, selectTargetRef, picks,
   machinesRef, followPaneMove, moveRefused, layoutRefused, openPalette, lenses, setFindRequest, setSettingsSection, setSettingsOpen, setUpdateRemote, addPcFocusReturn,
   setAddPcPreset, setMachineDialog, auth, canSignOut, lock, bell, enableNotifications, revealFiles, canReopenPanel, reopenClosedPanel, openWebPage, selectedSearchable,
-  requestSearch, split, soloSlot, guideShown, paneLocked, inbox, inMode, drawerBlocked, inboxMode
+  requestSearch, split, soloSlot, guideShown, paneLocked, inbox, inMode, drawerBlocked, inboxMode, queueSupported, setQueueOpen
 }: AppActionInputs): AppActions {
   const newTabTarget = (target?: { machineId: string; workspaceId: string }) => {
     const machineId = target?.machineId ?? selectionRef.current.machineId;
@@ -322,6 +325,7 @@ export function useAppActions({
       },
       openSidebarFilter: () => { if (!inMode) openSidebarFilter(); },
       inboxMode,
+      openQueue: !queueSupported ? null : () => { setDrawerOpen(false); setQueueOpen(true); },
       sortWorkspacesByName: auth?.role === "watch" ? null : (machineId) => {
         const roster = machinesRef.current.find((machine) => machine.id === machineId);
         if (roster?.snapshot == null || roster.state !== "connected" || roster.view_only === true) return;
@@ -348,7 +352,7 @@ export function useAppActions({
       renameTabOf: auth?.role === "watch" || guideShown || inMode ? null : askTabOf(requestRename),
       closeTabOf: auth?.role === "watch" || guideShown || inMode ? null : askTabOf(requestCloseTab),
     }),
-    [closeOffered, tabCloseOffered, requestCloseTab, requestRename, auth?.role, guideShown, inbox.shown, inMode, inboxMode, revealFiles, canReopenPanel, reopenClosedPanel, selectPane, selectTarget, selectedPaneId, selectedPane?.own_tab, selectedMachineId, appLayout, reorderCoordinator, tabStripMounted, setView, view, terminalPeek, endPeek, updateSettings, resolvedTheme, canSignOut, lock, bell.run, enableNotifications, load, afterTabCreate, layoutRefused, moveRefused, lenses, openSidebarFilter, selectedSearchable, requestSearch, split, soloSlot, settings.webLinks, settings.sidebarBackgroundWorkspaces, openWebPage],
+    [closeOffered, tabCloseOffered, requestCloseTab, requestRename, auth?.role, guideShown, inbox.shown, inMode, inboxMode, queueSupported, revealFiles, canReopenPanel, reopenClosedPanel, selectPane, selectTarget, selectedPaneId, selectedPane?.own_tab, selectedMachineId, appLayout, reorderCoordinator, tabStripMounted, setView, view, terminalPeek, endPeek, updateSettings, resolvedTheme, canSignOut, lock, bell.run, enableNotifications, load, afterTabCreate, layoutRefused, moveRefused, lenses, openSidebarFilter, selectedSearchable, requestSearch, split, soloSlot, settings.webLinks, settings.sidebarBackgroundWorkspaces, openWebPage],
   );
   return actions;
 }

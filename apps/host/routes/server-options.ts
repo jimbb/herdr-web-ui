@@ -25,6 +25,7 @@ import type { ShellAgentLocator } from "../agents/shell-agents.ts";
 import type { AgentDetector } from "../panes/agent-catalog-detect.ts";
 import type { KeyPair } from "../../../packages/crypto/vendor/paseo-e2ee/e2ee.ts";
 import type { StateFolderHold } from "../platform/state-folder.ts";
+import type { AgentQueueBridgeLike } from "../services/agent-queue-bridge.ts";
 
 export type ServerOptions = {
   profile?: "machine";
@@ -142,4 +143,6 @@ export type ServerOptions = {
   sidecar?: boolean | (() => boolean);
   shellAgents?: ShellAgentLocator;
   agentDetector?: AgentDetector;
+  /** the standalone agent-queue service's bridge (apps/host/services/agent-queue-bridge.ts); null for none, unset for the default */
+  agentQueue?: AgentQueueBridgeLike | null;
 };

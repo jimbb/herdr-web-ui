@@ -41,14 +41,19 @@ export interface RuntimeCapabilities {
    * (apps/host/approvals/codex.ts). herdr starts only an agent's own command.
    */
   readonly launcher: boolean;
+  /**
+   * Whether the standalone agent-queue service (jimbb/agent-queue) can launch its tasks here: it opens their tabs
+   * in herdr-core's layout spaces and runs a terminal in a closed one (apps/host/services/agent-queue-bridge.ts).
+   */
+  readonly agentQueue: boolean;
 }
 
 export const HERDR: RuntimeCapabilities = {
-  runtime: "herdr", attach: "pty-cli", agents: "detected", foreground: "job", seen: null, pins: false, machines: false, spawner: "server", launcher: false,
+  runtime: "herdr", attach: "pty-cli", agents: "detected", foreground: "job", seen: null, pins: false, machines: false, spawner: "server", launcher: false, agentQueue: false,
 };
 
 export const HERDR_CORE: RuntimeCapabilities = {
-  runtime: "herdr-core", attach: "hc", agents: "reported", foreground: "leader", seen: "label", pins: true, machines: true, spawner: "core", launcher: true,
+  runtime: "herdr-core", attach: "hc", agents: "reported", foreground: "leader", seen: "label", pins: true, machines: true, spawner: "core", launcher: true, agentQueue: true,
 };
 
 let served: RuntimeCapabilities | null = null;

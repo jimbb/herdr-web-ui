@@ -8,6 +8,7 @@ import { otherPcServer } from "./relay/otherPcs.ts";
 import { LOCAL_MACHINE, machinePath } from "../../../../packages/protocol/machines.ts";
 import type { ConversationResponse, InteractivePrompt, DeviceKind, PaneDirection, PaneReadResult, PaneSummaries, SlashCommand, SplitPaneDirection } from "../../../../packages/protocol/protocol.ts";
 import type { TelemetryChange, TelemetryStatus } from "../../../../packages/protocol/telemetry.ts";
+import type { QueueCreateTaskRequest, QueueReorderRequest, QueueSnapshot, QueueUpdateSettingsRequest, QueueUpdateTaskRequest } from "../../../../packages/protocol/agent-queue.ts";
 import { MAX_ATTACHMENT_BYTES } from "../../../../packages/protocol/attachments.ts";
 import { uploadableImage } from "./composerImageMime.ts";
 import { t } from "./i18n.ts";
@@ -381,6 +382,15 @@ export async function fetchPanePrompt(paneId: string, machineId = "local"): Prom
 export function fetchPanePromptState(paneId: string, machineId = "local", signal?: AbortSignal) {
   return withChatReadDeadline((bounded) => host.panes.fetchPanePromptState(paneId, machineId, bounded), chatReadDeadlineMs(machineId), signal);
 }
+
+function readQueueSnapshot(payload: QueueSnapshot | { queue: QueueSnapshot }): QueueSnapshot { return "queue" in payload ? payload.queue : payload; }
+export async function fetchQueue(): Promise<QueueSnapshot> { return readQueueSnapshot(await getJson<QueueSnapshot | { queue: QueueSnapshot }>("/api/queue", { cache: "no-store" })); }
+export async function createQueueTask(request: QueueCreateTaskRequest): Promise<QueueSnapshot> { return readQueueSnapshot(await (await sendJson("/api/queue/tasks", "POST", request)).json() as { queue: QueueSnapshot }); }
+export async function updateQueueTask(id: string, request: QueueUpdateTaskRequest): Promise<QueueSnapshot> { return readQueueSnapshot(await (await sendJson(`/api/queue/tasks/${encodeURIComponent(id)}`, "PATCH", request)).json() as { queue: QueueSnapshot }); }
+export async function deleteQueueTask(id: string): Promise<QueueSnapshot> { return readQueueSnapshot(await (await sendJson(`/api/queue/tasks/${encodeURIComponent(id)}`, "DELETE", {})).json() as { queue: QueueSnapshot }); }
+export async function startQueueTask(id: string): Promise<QueueSnapshot> { return readQueueSnapshot(await (await sendJson(`/api/queue/tasks/${encodeURIComponent(id)}/start`, "POST", {})).json() as { queue: QueueSnapshot }); }
+export async function reorderQueueTasks(request: QueueReorderRequest): Promise<QueueSnapshot> { return readQueueSnapshot(await (await sendJson("/api/queue/reorder", "POST", request)).json() as { queue: QueueSnapshot }); }
+export async function updateQueueSettings(request: QueueUpdateSettingsRequest): Promise<QueueSnapshot> { return readQueueSnapshot(await (await sendJson("/api/queue/settings", "PATCH", request)).json() as { queue: QueueSnapshot }); }
 
 /** How long a summary request may take: the PC answers within PANE_SUMMARY_DEADLINE_MS, the rest is the way there and back. */
 export const SUMMARY_REQUEST_MS = 8_000;
