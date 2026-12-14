@@ -1,29 +1,35 @@
 import { afterEach, beforeEach, describe, expect, it, jest, mock, setSystemTime, spyOn } from "bun:test";
-import { act, type ReactElement, type ReactNode } from "react";
+import { act, useState, type ReactElement, type ReactNode } from "react";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 
 import type { Machine } from "../../../../packages/protocol/machines.ts";
-import type { AgentStatus, HerdrPane, InteractivePrompt, PaneSummaries, PaneSummary } from "../../../../packages/protocol/protocol.ts";
+import type { AgentsResponse, AgentStatus, HerdrPane, InteractivePrompt, PaneSummaries, PaneSummary, SessionContinueRequest, SessionContinueResponse } from "../../../../packages/protocol/protocol.ts";
 import machinesFixture from "../../site/demo/fixtures/machines.json";
 import { inboxKey, inboxOrder, type InboxFilter } from "../lib/agentInbox.ts";
 import * as api from "../lib/api.ts";
 import type { HeaderConnection } from "../lib/headerConnection.ts";
+import { MachineContext } from "../lib/machineContext.tsx";
 import { PanePressContext } from "../lib/paneSubmitContext.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { forgetTabLabelsForTests, setTabLabels, tabLabelKey } from "../lib/tabLabels.ts";
 import { usageCounters } from "../lib/usageCounters.ts";
 import type { SidebarActivity } from "../lib/sidebarActivity.tsx";
+import type { ContinueInTarget } from "./ContinueInDialog.tsx";
 
 let answerPrompt: (prompt: InteractivePrompt | null) => void = () => {};
 let promptReads = 0;
 let presses: string[] = [];
+let continueSessionMock: ((request: SessionContinueRequest, machineId?: string) => Promise<SessionContinueResponse>) | null = null;
 await mock.module("../lib/api.ts", () => ({
   ...api,
   fetchPanePromptState: () => {
     promptReads++;
     return new Promise<{ prompt: InteractivePrompt | null }>((resolve) => { answerPrompt = (prompt) => resolve({ prompt }); });
   },
+  continueSession: (request: SessionContinueRequest, machineId?: string) =>
+    continueSessionMock ? continueSessionMock(request, machineId) : api.continueSession(request, machineId),
 }));
+const { ContinueInDialog } = await import("./ContinueInDialog.tsx");
 const { InboxList } = await import("./InboxList.tsx");
 const { newQuestionReads } = await import("../lib/useInboxQuestions.ts");
 type InboxListHandle = import("../lib/useInbox.ts").InboxListHandle;
@@ -73,6 +79,7 @@ describe("InboxList", () => {
 
   beforeEach(() => {
     promptReads = 0;
+    continueSessionMock = null;
     phone = true;
     frames = [];
     const never = () => () => {};
@@ -137,6 +144,9 @@ describe("InboxList", () => {
     handle?: { current: InboxListHandle | null };
     onFilter?: (filter: InboxFilter) => void; onQuery?: (query: string) => void;
     onOpen?: (machineId: string, paneId: string) => void; onNew?: (machineId: string) => void;
+    queue?: Parameters<typeof InboxList>[0]["queue"]; onNewTab?: (machineId: string, workspaceId: string) => void;
+    continuesByMachine?: ReadonlyMap<string, AgentsResponse>;
+    onContinueIn?: (target: ContinueInTarget) => void;
   }
   let focused: { node: string; options?: FocusOptions; label?: string }[] = [];
   let scroll = { current: 0 };
@@ -147,7 +157,7 @@ describe("InboxList", () => {
     <Stamping machines={machines} activity={options.activity ?? activity} />
     <InboxList {...(options.handle ? { ref: options.handle } : {})} machines={machines} activity={options.activity ?? activity} watching={options.watching ?? false} wide={options.wide ?? false} current={options.current ?? null}
       filter={options.filter ?? "all"} onFilter={options.onFilter ?? (() => {})} query={options.query ?? ""} onQuery={options.onQuery ?? (() => {})} scroll={scroll} focus={{ opening: options.opening ?? 1, taken, row: options.returnTo ?? null }}
-      onOpen={options.onOpen ?? (() => {})} onNew={options.onNew ?? (() => {})} questionReads={questionReads} summaryReads={summaryReads} {...(options.more ? { more: options.more } : {})} {...(options.note === undefined ? {} : { note: options.note })} connection={options.connection ?? null} failure={options.failure ?? null} />
+      onOpen={options.onOpen ?? (() => {})} onNew={options.onNew ?? (() => {})} queue={options.queue} onNewTab={options.onNewTab} continuesByMachine={options.continuesByMachine} onContinueIn={options.onContinueIn} questionReads={questionReads} summaryReads={summaryReads} {...(options.more ? { more: options.more } : {})} {...(options.note === undefined ? {} : { note: options.note })} connection={options.connection ?? null} failure={options.failure ?? null} />
   </PanePressContext.Provider></SettingsProvider>;
   const draw = async (machines: Machine[], options: DrawOptions = {}) => {
     focused = [];
@@ -233,12 +243,14 @@ describe("InboxList", () => {
     expect(page.one("section").getAttribute("aria-label")).toBe("Agent inbox");
   });
 
-  it("draws a row as two lines, a name and one line of words, with no chip, no place line and no button inside it", async () => {
+  it("draws a row as two lines, a name and one line of words, with no chip, no place line and no button inside it but its Close", async () => {
     const root = await draw(roster());
     for (const node of byClass(root, "inbox-item")) {
       expect([byClass(node, "inbox-name").length, byClass(node, "inbox-words").length]).toEqual([1, 1]);
       expect([byClass(node, "inbox-chip").length, byClass(node, "inbox-place").length, byClass(node, "inbox-dot").length]).toEqual([0, 0, 0]);
-      expect(node.querySelectorAll("button").length).toBe(1);
+      // the row's own button, and beside it (never inside it) the row's Close
+      expect(node.querySelectorAll("button:not(.inbox-close)").length).toBe(1);
+      expect(node.querySelectorAll("button button").length).toBe(0);
     }
   });
 
@@ -275,7 +287,7 @@ describe("InboxList", () => {
     expect(words(root, "w1F:p1")).toEqual(["Ready"]);
   });
 
-  it("draws a tab's auto-title, without its place, on the row's name line; a learned first line where the tab has none", async () => {
+  it("draws a tab's auto-title, without its place, on its own line under the row's name; a learned first line where the tab has none", async () => {
     try {
       const machines = roster((pane) => {
         if (pane.pane_id === "w1C:p1") return { ...pane, label: null, title: "Claude Code", terminal_title: "Claude Code", terminal_title_stripped: "Claude Code" } as HerdrPane;
@@ -293,15 +305,16 @@ describe("InboxList", () => {
       const root = await draw(machines);
       const said = (paneId: string, kind: string) => byClass(item(root, paneId), kind).map(text);
       expect(said("w1C:p1", "inbox-name")).toEqual(["checkout-api"]);
-      // beside the name, so the row keeps its two lines
-      expect(byClass(item(root, "w1C:p1"), "inbox-line").map((line) => byClass(line, "inbox-topic").map(text))).toEqual([["Agent Inbox Feature Check"]]);
+      // on a line of its own under the name, not beside it
+      expect(byClass(item(root, "w1C:p1"), "inbox-line").map((line) => byClass(line, "inbox-topic").map(text))).toEqual([[]]);
+      expect(said("w1C:p1", "inbox-topic")).toEqual(["Agent Inbox Feature Check"]);
       expect(said("w1D:p1", "inbox-name")).toEqual(["Guard the export button"]);
       expect(said("w1D:p1", "inbox-topic")).toEqual(["Export Button Guard"]);
       expect(said("w1E:p1", "inbox-topic")).toEqual(["Investigate backup failure"]);
       // a bare command ("agy") or the folder names nothing the row's name does not
       expect(said("w1F:p1", "inbox-topic")).toEqual([]);
-      // and a row with no title of its own keeps the name it has without one
-      expect(said("w1F:p1", "inbox-name")).toEqual(["jimmy@herdr: ~/projects/docs-site"]);
+      // and a row whose only title is a shell prompt is named by its workspace: the prompt says where it is, not what it is on
+      expect(said("w1F:p1", "inbox-name")).toEqual(["docs-site"]);
       // a search finds a row by the title it draws, a learned one included
       await redraw({ query: "backup failure" });
       expect(byClass(root, "inbox-item").map((row) => row.dataset["pane"])).toEqual(["w1E:p1"]);
@@ -416,7 +429,7 @@ describe("InboxList", () => {
     expect(opened).toEqual(["local/w1C:p1"]);
   });
 
-  it("offers the four state filters as one choice behind its round button, and tells the chosen one", async () => {
+  it("offers the state filters, Queued among them, as one choice behind its round button, and tells the chosen one", async () => {
     const asked: InboxFilter[] = [];
     const root = await draw(roster(), { onFilter: (filter) => asked.push(filter) });
     const button = () => byClass(root, "inbox-filter-toggle")[0]!;
@@ -426,9 +439,9 @@ describe("InboxList", () => {
 
     await act(async () => { button().click(); });
     const [menu] = menus();
-    expect(menu!.querySelectorAll('[role="menuitemradio"]')).toHaveLength(4);
+    expect(menu!.querySelectorAll('[role="menuitemradio"]')).toHaveLength(5);
     expect(menu!.getAttribute("aria-label")).toBe("Filter by state");
-    expect(menuItems(menu!).map((entry) => `${entry.getAttribute("data-item")}:${menuLabel(entry)}:${entry.getAttribute("aria-checked")}`)).toEqual(["all:All:true", "blocked:Needs you:false", "working:Working:false", "done:Done:false"]);
+    expect(menuItems(menu!).map((entry) => `${entry.getAttribute("data-item")}:${menuLabel(entry)}:${entry.getAttribute("aria-checked")}`)).toEqual(["all:All:true", "blocked:Needs you:false", "working:Working:false", "queued:Queued:false", "done:Done:false"]);
     await act(async () => { menuItems(menu!)[2]!.click(); });
     expect(asked).toEqual(["working"]);
 
@@ -929,7 +942,7 @@ describe("InboxList", () => {
     const root = await draw(roster(), { more: { label: "More", expanded: false, popup: "dialog", onPress: (node) => pressed.push(node) }, note: <span className="test-note">Link copied</span> });
     const top = byClass(root, "inbox-top")[0]!;
     const classes = (node: HTMLElement) => [...node.children].map((inner) => String(inner.getAttribute("class")).split(" ").find((name) => name.startsWith("inbox-") && name !== "inbox-round") ?? String(inner.getAttribute("class")));
-    expect(classes(top)).toEqual(["inbox-more", "test-note", "visually-hidden", "inbox-add"]);
+    expect(classes(top)).toEqual(["inbox-more", "test-note", "visually-hidden", "inbox-group-toggle", "inbox-add"]);
     expect(classes(byClass(root, "inbox-foot")[0]!)).toEqual(["inbox-filter-toggle", "inbox-search"]);
     const more = byClass(root, "inbox-more")[0]!;
     expect([more.getAttribute("aria-label"), more.getAttribute("aria-haspopup"), more.getAttribute("aria-expanded")]).toEqual(["More", "dialog", "false"]);
@@ -1059,4 +1072,176 @@ describe("InboxList", () => {
       expect(opened()).toBe(true);
     });
   });
+
+  describe("the agent queue and closing an agent", () => {
+    const task = (id: string, folder: string, status: "queued" | "failed" = "queued") => ({
+      id, folder, title: `Task ${id}`, prompt: `Do ${id}`, agent: "claude", hold: false, status, terminal: null,
+      createdAt: "2026-11-18T00:00:00.000Z", startedAt: null, finishedAt: null, error: status === "failed" ? "Agent exited" : null,
+    });
+    const snapshot = (tasks: ReturnType<typeof task>[]) => ({
+      version: 1 as const, settings: { paused: false, minMemMb: 2048, maxWorking: 6, cooldownSec: 180 }, tasks, lastLaunchAt: null,
+      gate: { status: "ready" as const, summary: "Ready to launch", memAvailableMb: 64_000, workingCount: 0, cooldownLeftSec: 0 },
+    });
+
+    it("offers each agent row a Close of its own, and none on a watching device", async () => {
+      const root = await draw(roster());
+      for (const node of byClass(root, "inbox-item")) expect(byClass(node, "inbox-close").map((button) => button.getAttribute("aria-label"))).toEqual([`Close ${text(byClass(node, "inbox-name")[0]!)}`]);
+      const watched = await draw(roster(), { watching: true });
+      expect(byClass(watched, "inbox-close")).toEqual([]);
+    });
+
+    it("lists queued and failed tasks as rows that open their task, under All and Queued only", async () => {
+      const opened: string[] = [];
+      const queue = { snapshot: snapshot([task("a", "/srv/one"), task("b", "/srv/two", "failed")]), onOpen: (id: string) => opened.push(id), onChange: () => {} };
+      const root = await draw(roster(), { queue });
+      const rows = () => byClass(page.container, "inbox-item").filter((node) => node.hasAttribute("data-queue-task")).map((node) => node.getAttribute("data-queue-task"));
+      expect(rows()).toEqual(["a", "b"]);
+      await act(async () => { byClass(root, "inbox-item").find((node) => node.getAttribute("data-queue-task") === "a")!.querySelector<HTMLElement>(".inbox-row")!.click(); });
+      expect(opened).toEqual(["a"]);
+      await redraw({ filter: "queued" });
+      expect(rows()).toEqual(["a", "b"]);
+      expect(byClass(page.container, "inbox-item").filter((node) => !node.hasAttribute("data-queue-task"))).toEqual([]);
+      await redraw({ filter: "working" });
+      expect(rows()).toEqual([]);
+    });
+  });
+
+  describe("Continue in… on inbox rows", () => {
+    const offersWithContinues: AgentsResponse = {
+      continues: true,
+      agents: [
+        { kind: "claude", label: "Claude Code", installed: true },
+        { kind: "codex", label: "Codex", installed: true },
+        { kind: "agy", label: "Antigravity", installed: true },
+        { kind: "gemini", label: "Gemini CLI", installed: false },
+      ],
+    };
+
+    it("offers Continue in… in a row's menu beside Close only for eligible rows and passes the target", async () => {
+      const requested: ContinueInTarget[] = [];
+      const continuesByMachine = new Map<string, AgentsResponse>([["local", offersWithContinues]]);
+      const root = await draw(roster(), { continuesByMachine, onContinueIn: (target) => requested.push(target) });
+
+      // w1C:p1 (claude), w1D:p1 (codex) are supported; w1E:p1 (gjc) and w1F:p1 (omo) are unsupported
+      expect(byClass(item(root, "w1C:p1"), "inbox-row-menu").length).toBe(1);
+      expect(byClass(item(root, "w1C:p1"), "inbox-close").length).toBe(1);
+      expect(byClass(item(root, "w1D:p1"), "inbox-row-menu").length).toBe(1);
+      expect(byClass(item(root, "w1F:p1"), "inbox-row-menu").length).toBe(0);
+      expect(byClass(item(root, "w1E:p1"), "inbox-row-menu").length).toBe(0);
+
+      const menuBtn = byClass(item(root, "w1C:p1"), "inbox-row-menu")[0]!;
+      expect(menuBtn.getAttribute("aria-label")).toBe("More for Idempotent payments");
+      await act(async () => { menuBtn.click(); });
+      const [menu] = menus();
+      expect(menu).toBeDefined();
+      expect(menuItems(menu!).map((entry) => `${entry.getAttribute("data-item")}:${menuLabel(entry)}`)).toEqual(["continue-in:Continue in…"]);
+      await act(async () => { menuItems(menu!)[0]!.click(); });
+
+      expect(requested).toEqual([{
+        machineId: "local",
+        workspaceId: "w1C",
+        paneId: "w1C:p1",
+        session: {
+          agent: "claude",
+          title: "Idempotent payments",
+          cwd: "/tmp/herdr-demo/checkout-api",
+        },
+      }]);
+      expect(menus().length).toBe(0);
+    });
+
+    it("hides the row menu when continues is absent, only the row's own agent is installed, watching, view_only, or offline", async () => {
+      const onContinueIn = () => {};
+      const noContinues = new Map<string, AgentsResponse>([["local", { agents: offersWithContinues.agents }]]);
+      const root = await draw(roster(), { continuesByMachine: noContinues, onContinueIn });
+      expect(byClass(root, "inbox-row-menu").length).toBe(0);
+
+      // With only Claude installed, the Claude row (w1C:p1) has no other target, while Codex (w1D:p1) can continue in Claude
+      const onlyClaude = new Map<string, AgentsResponse>([["local", { continues: true, agents: [{ kind: "claude", label: "Claude Code", installed: true }] }]]);
+      await redraw({ continuesByMachine: onlyClaude, onContinueIn });
+      expect(byClass(item(root, "w1C:p1"), "inbox-row-menu").length).toBe(0);
+      expect(byClass(item(root, "w1D:p1"), "inbox-row-menu").length).toBe(1);
+
+      const noOtherTargets = new Map<string, AgentsResponse>([["local", { continues: true, agents: [{ kind: "codex", label: "Codex", installed: false }, { kind: "gjc", label: "Gajae Code", installed: true }] }]]);
+      await redraw({ continuesByMachine: noOtherTargets, onContinueIn });
+      expect(byClass(root, "inbox-row-menu").length).toBe(0);
+
+      const withContinues = new Map<string, AgentsResponse>([["local", offersWithContinues]]);
+      await redraw({ watching: true, continuesByMachine: withContinues, onContinueIn });
+      expect(byClass(root, "inbox-row-menu").length).toBe(0);
+      await redraw({ machines: roster().map((m) => ({ ...m, view_only: true })), watching: false, continuesByMachine: withContinues, onContinueIn });
+      expect(byClass(root, "inbox-row-menu").length).toBe(0);
+      await redraw({ machines: roster(undefined, "disconnected"), continuesByMachine: withContinues, onContinueIn });
+      expect(byClass(root, "inbox-row-menu").length).toBe(0);
+    });
+
+    it("uses the row's own machine in ContinueInDialog and opens the new pane on success", async () => {
+      const sent: Array<{ request: SessionContinueRequest; machineId: string | undefined }> = [];
+      continueSessionMock = async (request, machineId) => {
+        sent.push({ request, machineId });
+        return { action: "created", workspace_id: request.workspace_id, pane_id: "w1C:p99", agent_started: true };
+      };
+      const opened: Array<[string, string]> = [];
+      const continuesByMachine = new Map<string, AgentsResponse>([["laptop", offersWithContinues]]);
+      function Harness() {
+        const [target, setTarget] = useState<ContinueInTarget | null>(null);
+        return (
+          <SettingsProvider>
+            <InboxList
+              machines={twoPcs()}
+              activity={activity}
+              watching={false}
+              wide={false}
+              filter="all"
+              onFilter={() => {}}
+              query=""
+              onQuery={() => {}}
+              scroll={{ current: 0 }}
+              focus={{ opening: 1, taken: { current: 1 } }}
+              onOpen={(machineId, paneId) => opened.push([machineId, paneId])}
+              onNew={() => {}}
+              continuesByMachine={continuesByMachine}
+              onContinueIn={setTarget}
+              questionReads={questionReads}
+              summaryReads={summaryReads}
+            />
+            {target && (
+              <MachineContext.Provider value={target.machineId}>
+                <ContinueInDialog
+                  target={target}
+                  availableAgents={continuesByMachine.get(target.machineId)?.agents}
+                  onClose={() => setTarget(null)}
+                  onContinued={(paneId) => {
+                    const machineId = target.machineId;
+                    setTarget(null);
+                    opened.push([machineId, paneId]);
+                  }}
+                />
+              </MachineContext.Provider>
+            )}
+          </SettingsProvider>
+        );
+      }
+
+      await page.render(<Harness />);
+      // local has no continues entry; laptop has continues: true
+      expect(byClass(item(page.container, "w1C:p1", "local"), "inbox-row-menu").length).toBe(0);
+      const laptopMenuBtn = byClass(item(page.container, "w1C:p1", "laptop"), "inbox-row-menu")[0]!;
+      await act(async () => { laptopMenuBtn.click(); });
+      await act(async () => { menuItems(menus()[0]!)[0]!.click(); });
+
+      const dialog = page.container.ownerDocument.querySelector<HTMLFormElement>(".continue-in-modal");
+      expect(dialog).not.toBeNull();
+      await act(async () => {
+        dialog!.dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+      });
+
+      expect(sent).toEqual([{
+        machineId: "laptop",
+        request: { workspace_id: "w1C", target: "codex", pane_id: "w1C:p1" },
+      }]);
+      expect(opened).toEqual([["laptop", "w1C:p99"]]);
+    });
+  });
 });
+

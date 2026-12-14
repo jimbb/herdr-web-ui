@@ -100,7 +100,7 @@ export function useMachineApi() {
     createTab: (request: CreateTabRequest) => host.workspaces.createTab(request, id),
     fetchSessionHistory: (workspace: string, agent: SessionHistoryAgent, pane: string | null = null) => host.workspaces.fetchSessionHistory(workspace, agent, id, pane),
     resumeSession: (request: SessionResumeRequest) => host.workspaces.resumeSession(request, id),
-    continueSession: (request: SessionContinueRequest) => host.workspaces.continueSession(request, id),
+    continueSession: (request: SessionContinueRequest) => api.continueSession(request, id),
     sessionHistoryOffered: () => host.workspaces.sessionHistoryOffered(id),
     renameTab: (tab: string, label: string) => host.workspaces.renameTab(tab, label, id),
     closeTab: (tab: string) => host.workspaces.closeTab(tab, id),

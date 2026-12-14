@@ -36,6 +36,10 @@ import { APP_NAMES_JA } from "./i18n/app-names.ts";
  * in English. Placeholders in braces keep their English names.
  */
 const BASE: Record<string, string> = {
+  "Close failed: {reason}": "閉じられませんでした: {reason}",
+  "Close pane {name}?": "ペイン{name}を閉じますか？",
+  "The pane's running processes will stop. Closing its last pane also closes the workspace.": "ペインで実行中のプロセスが停止します。最後のペインを閉じるとワークスペースも閉じます。",
+  "Move to workspace": "ワークスペースへ移動",
   "Agent Queue": "エージェントキュー",
   "Device {number}": "デバイス {number}",
   "Last used {date}": "最終使用日 {date}",

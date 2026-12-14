@@ -5,6 +5,11 @@
  * Register and fixed terms follow ../i18n.zh.ts; a key another feature also uses goes there.
  */
 export const SIDEBAR_ZH: Record<string, string> = {
+  "Group by project": "按项目分组",
+  "Agents: {agents} · Tasks: {tasks}": "代理：{agents} · 任务：{tasks}",
+  "New agent in {workspace}": "在 {workspace} 中新建 Agent",
+  "Queue": "队列",
+  "Close {agent}": "关闭 {agent}",
   "Pin agent": "固定 Agent",
   "Unpin agent": "取消固定 Agent",
   "Lock agent": "锁定 Agent",

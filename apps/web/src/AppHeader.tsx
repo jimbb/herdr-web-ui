@@ -197,6 +197,8 @@ export interface AppHeaderProps {
   statusBarShown: boolean;
   showWaiting: boolean;
   moreBase: string;
+  /** a menu More opened is up in its place (the inbox thread's Move to workspace): More stays expanded */
+  moreElsewhere?: boolean;
   moreCrumbGoal: string | null;
   filesBeside: boolean;
   toggleFiles: () => void;
@@ -232,7 +234,7 @@ export function AppHeader({
   selectedWorkspace, targetHerdr, shownHerdr, selectedAgent, terminalAttach, view, pressPane, setView, alertsOffDot, headerConnection, chipConnected,
   connWord, session, sessionLines, sessionShort, position, actions, herdrPrefixWaiting, pcSwitch, shortcutTitle, isSheetWidth, tabsInHeader, tabSheet,
   toggleTabSheet, closeTabSheet, more, toggleMore, closeMore, moreGroup, closeMoreGroup, groupItems, moreItems, chatShown, preloadFiles, phoneTabRow,
-  workspaceTabCount, stripInHeader, statusBarShown, showWaiting, moreBase, moreCrumbGoal, filesBeside, toggleFiles,
+  workspaceTabCount, stripInHeader, statusBarShown, showWaiting, moreBase, moreElsewhere = false, moreCrumbGoal, filesBeside, toggleFiles,
   fapAvailable = false, fapOpen = false, onToggleFap, inboxShell = null
 }: AppHeaderProps) {
   const t = useT();
@@ -250,7 +252,7 @@ export function AppHeader({
         aria-label={moreLabel}
         title={moreLabel}
         aria-haspopup={isSheetWidth ? "dialog" : "menu"}
-        aria-expanded={more !== null || groupItems.length > 0}
+        aria-expanded={more !== null || groupItems.length > 0 || moreElsewhere}
         onClick={(event) => toggleMore(event.currentTarget)}
       >
         <Ellipsis />

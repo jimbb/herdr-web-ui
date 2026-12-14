@@ -4,6 +4,7 @@
  * Register and fixed terms follow ../i18n.ko.ts; a key another feature also uses goes there.
  */
 export const QUEUE_KO: Record<string, string> = {
+  "Actions for {task}": "{task} 작업",
   "Paused": "일시 중지됨",
   "{count} running": "{count}개 실행 중",
   "{count} queued": "{count}개 대기 중",

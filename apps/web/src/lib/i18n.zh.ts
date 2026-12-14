@@ -38,6 +38,10 @@ import { APP_NAMES_ZH } from "./i18n/app-names.ts";
  * Placeholders in braces keep their English names.
  */
 const BASE: Record<string, string> = {
+  "Close failed: {reason}": "关闭失败：{reason}",
+  "Close pane {name}?": "关闭面板 {name}？",
+  "The pane's running processes will stop. Closing its last pane also closes the workspace.": "面板中运行的进程将停止。关闭最后一个面板也会关闭工作区。",
+  "Move to workspace": "移动到工作区",
   "Agent Queue": "Agent 队列",
   "Device {number}": "设备 {number}",
   "Last used {date}": "上次使用 {date}",

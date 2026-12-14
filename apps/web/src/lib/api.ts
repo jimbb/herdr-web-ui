@@ -19,6 +19,8 @@ import { host } from "./host.ts";
 import { ApiError, conversationUrl, routeMissing, type ConversationPage } from "@ovis/sdk/host";
 
 export const { getJson, postJson, sendJson, errorFrom } = host.http;
+/** POST /api/sessions/continue: Continue in… (components/ContinueInDialog.tsx) */
+export const { continueSession } = host.workspaces;
 
 export const {
   fetchUsageLoginProviders, fetchUsageLoginAccounts, followUsageLogin, fetchUsageLoginPrompt, sendUsageLoginCode,

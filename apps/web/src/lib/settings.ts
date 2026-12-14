@@ -56,7 +56,7 @@ type TelemetrySourceSettings = Omit<Settings,
   | "claudeLaunchModel" | "claudeLaunchEffort" | "codexLaunchModel" | "codexLaunchEffort"
   | "piApprovals" | "agentPermissions" | "agentModels"
   | "followHerdrFocus" | "sidebarPeek" | "phoneInbox" | "sidebarBackgroundWorkspaces" | "codexDrag" | "composerArtifacts" | "composerPasteSend" | "composerAttachLongPaste" | "composerBtw" | "terminalMirrorWrap" | "sidebarFilter" | "sidebarContext" | "sidebarAgentTree" | "sidebarHideAgentsList" | "sidebarListSwitch" | "sidebarLists" | "foldHelpers" | "pcLoad"
-  | "expandThinking" | "foldWork" | "customThemes" | "markdownStyle" | "autoTabNames" | "voiceEngine" | "agentGroups" | "agentGroupSort" | "agentSort" | "terminalImages" | "terminalScrollbackMb" | "predictiveEcho" | "predictiveEchoUnderline" | "terminalRenderer" | "terminalAttachButton"
+  | "expandThinking" | "foldWork" | "customThemes" | "markdownStyle" | "autoTabNames" | "voiceEngine" | "agentGroups" | "agentGroupSort" | "inboxGrouping" | "agentSort" | "terminalImages" | "terminalScrollbackMb" | "predictiveEcho" | "predictiveEchoUnderline" | "terminalRenderer" | "terminalAttachButton"
   | "terminalKeyboardOnRequest" | "terminalFoldKeyBar" | "chatKeyRow" | "terminalDoubleTapPaste" | "keyBarHaptics" | "terminalSecretField" | "fileFontSize" | "fileFontBase" | "editTextFiles" | "reopenFileOnReturn" | "phoneTabs" | "workingStyle">;
 
 function differsFromDefault(value: unknown, defaultValue: unknown): boolean {
@@ -164,7 +164,7 @@ export const SETTING_SCOPE = {
   sidebarListSwitch: "device",
   sidebarLists: "device",
   pcLoad: "device",
-  agentGroups: "device", agentGroupSort: "device", agentSort: "device",
+  agentGroups: "device", agentGroupSort: "device", inboxGrouping: "device", agentSort: "device",
   keepScreenOn: "device", alertsOn: "device", alertInput: "device", alertDone: "device", alertSound: "device",
   paletteLight: "device", paletteDark: "device", statusIndicators: "device", workingStyle: "device",
   voiceInput: "device", voiceLanguage: "device", voiceEngine: "device", voicePolishChat: "device", voicePolishTerminal: "device",
@@ -406,6 +406,7 @@ const SEPARATE_STORAGE_KEYS: readonly (readonly [keyof Settings, string])[] = [
   ["pcLoad", PC_LOAD_STORAGE_KEY],
   ["agentGroups", AGENT_GROUPS_STORAGE_KEY],
   ["agentGroupSort", AGENT_GROUP_SORT_STORAGE_KEY],
+  ["inboxGrouping", "ovis:inbox-grouping"],
   ["agentSort", AGENT_SORT_STORAGE_KEY],
   ["fileFontSize", FILE_FONT_SIZE_STORAGE_KEY],
   ["composerArtifacts", COMPOSER_ARTIFACTS_STORAGE_KEY],
@@ -467,11 +468,12 @@ export function loadSettings(): Settings {
   const barInMain = typeof main === "object" && main !== null && (Array.isArray((main as Record<string, unknown>)["keyBarItems"]) || Array.isArray((main as Record<string, unknown>)["keyBarExtras"]));
   const merged = stored.themes === null ? settings : sanitizeSettings({ ...settings, ...stored.themes });
   const voiceLanguage = readStorageJson(VOICE_LANGUAGE_STORAGE_KEY);
-  const { agentGroups, agentGroupSort, agentSort, phoneTabs, workingStyle, keyBarCustomStyle, voiceEngine, sidebarLists, terminalScrollbackMb, predictiveEcho } = sanitizeSettings({
+  const { agentGroups, agentGroupSort, inboxGrouping, agentSort, phoneTabs, workingStyle, keyBarCustomStyle, voiceEngine, sidebarLists, terminalScrollbackMb, predictiveEcho } = sanitizeSettings({
     agentGroups: readStorageJson(AGENT_GROUPS_STORAGE_KEY),
     agentSort: readStorageJson(AGENT_SORT_STORAGE_KEY),
     sidebarLists: readStorageJson(SIDEBAR_LISTS_STORAGE_KEY),
     agentGroupSort: readStorageJson(AGENT_GROUP_SORT_STORAGE_KEY),
+    inboxGrouping: readStorageJson("ovis:inbox-grouping"),
     phoneTabs: readStorageJson(PHONE_TABS_STORAGE_KEY),
     workingStyle: readStorageJson(WORKING_STYLE_STORAGE_KEY),
     keyBarCustomStyle: readStorageJson(KEY_BAR_CUSTOM_STYLE_STORAGE_KEY),
@@ -493,6 +495,7 @@ export function loadSettings(): Settings {
     voiceLanguage: isDictationLanguage(voiceLanguage) ? voiceLanguage : merged.voiceLanguage,
     agentGroups,
     agentGroupSort,
+    inboxGrouping,
     agentSort,
     sidebarLists,
     ...readFileFont(),

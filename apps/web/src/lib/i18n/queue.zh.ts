@@ -4,6 +4,7 @@
  * Register and fixed terms follow ../i18n.zh.ts; a key another feature also uses goes there.
  */
 export const QUEUE_ZH: Record<string, string> = {
+  "Actions for {task}": "{task} 的操作",
   "Paused": "已暂停",
   "{count} running": "{count} 个运行中",
   "{count} queued": "{count} 个排队中",

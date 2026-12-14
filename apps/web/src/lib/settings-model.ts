@@ -26,6 +26,7 @@ export type AgentOrder = "waiting" | "workspace" | "activity";
  */
 export interface AgentSort { by: "order" | "name"; reverse: boolean }
 
+export type InboxGrouping = "state" | "project";
 export type AgentMarks = "color" | "mono";
 export type UsageCount = "used" | "left";
 /** the limit a plan meter shows: the plan's week, or its short session (5 hours on Claude and Codex) */
@@ -92,6 +93,8 @@ export interface Settings {
   agentOrder: AgentOrder;
   agentGroups: boolean;
   agentGroupSort: AgentGroupSort;
+  /** the agent inbox's order: by state, or each project's agents and queue tasks under its heading (InboxList.tsx) */
+  inboxGrouping: InboxGrouping;
   agentSort: AgentSort;
   agentMarks: AgentMarks;
   agentLocks: boolean;
@@ -275,6 +278,7 @@ export const DEFAULT_SETTINGS: Settings = {
   agentOrder: "waiting",
   agentGroups: false,
   agentGroupSort: "wait",
+  inboxGrouping: "state",
   agentSort: { by: "order", reverse: false },
   agentMarks: "color",
   agentLocks: false,

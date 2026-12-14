@@ -4,6 +4,7 @@
  * Register and fixed terms follow ../i18n.ja.ts; a key another feature also uses goes there.
  */
 export const QUEUE_JA: Record<string, string> = {
+  "Actions for {task}": "{task} の操作",
   "Paused": "一時停止中",
   "{count} running": "{count} 件実行中",
   "{count} queued": "{count} 件待機中",
