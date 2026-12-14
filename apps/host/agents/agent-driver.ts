@@ -91,7 +91,7 @@ type Registry = {
   [K in DriverKind]: Registration
     & (K extends ShellKind ? { launch: ShellLaunch } : { launch?: NativeLaunch })
     & (K extends SessionHistoryAgent ? { resume: ReturnType<typeof sessionResume> } : { resume?: never })
-    & (K extends keyof typeof streamReaders | "prime-agent" ? { stream: StreamReader } : { stream?: never })
+    & (K extends keyof typeof streamReaders | "prime-agent" | "caveman-code" ? { stream: StreamReader } : { stream?: never })
     & (K extends keyof typeof pageReaders ? { page: (typeof pageReaders)[K] } : {});
 };
 
@@ -153,7 +153,7 @@ const drivers = {
   },
   "dsh-tui": { launch: { shell: true, windows: false, process: isDshProcess, start: startDshTui }, prompt: dialogs("dsh-tui", { blockedOnly: true }), page: pageReaders.dsh },
   // a pi fork the pane's shell starts; its chat reads pi's session format from its own store (agents/caveman/caveman.ts)
-  "caveman-code": { launch: { shell: true, windows: false, process: isCavemanProcess } },
+  "caveman-code": { launch: { shell: true, windows: false, process: isCavemanProcess }, stream: streamReaders.pi },
   opencode: {
     commands: { sessionBound: true, route: openCodeCommand, send: sendOpenCodeCommand }, prompt: dialogs("opencode"),
     page: pageReaders.opencode, resume: sessionResume("opencode"),
