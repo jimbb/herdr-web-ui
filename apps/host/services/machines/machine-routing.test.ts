@@ -12,6 +12,9 @@ it("selects local aliases and socket destinations independently of unrelated que
   }
   expect(target("/api/machines/local/session?machine_id=desk")).toMatchObject({ localAlias: true, localPath: "/api/session" });
   expect(target("/api/machines/local/unknown")).toMatchObject({ localAlias: true, localPath: null });
+  for (const route of ["history", "resume", "continue"]) {
+    expect(target(`/api/machines/local/sessions/${route}`)).toMatchObject({ localAlias: true, localPath: `/api/sessions/${route}` });
+  }
   expect(target("/api/machines/desk/session?machine_id=local")).toMatchObject({ id: "desk", path: "session", localAlias: false });
   expect(target("/api/machines/lo%63al/session")).toMatchObject({ id: "lo%63al", localAlias: false });
   for (const path of ["desk//session", "desk/session/", "desk%2Fsession", "desk%5csession"]) {
@@ -32,7 +35,7 @@ it("forwards only registered operations and keeps the timeout of each hop", () =
   expect(forward("desk/pc-links", "GET", false, true)).toBeNull();
   expect(forward("window/pc-links", "GET", false, true)).toBe("window-links");
   for (const [path, timeoutSeconds] of [
-    ["events", 0], ["relay/account/signs", 0], ["desk/session", 80], ["desk/sessions/resume", 180],
+    ["events", 0], ["relay/account/signs", 0], ["desk/session", 80], ["desk/sessions/resume", 180], ["desk/sessions/continue", 180],
     ["relay/account/pair", 180], ["desk/machines/relay/account/pair", 210], ["desk/runtime/move/install", 210],
   ] as const) {
     expect(machineRoute("/api/machines/" + path).timeoutSeconds).toBe(timeoutSeconds);
