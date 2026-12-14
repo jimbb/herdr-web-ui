@@ -17,7 +17,10 @@ import { handleBtwRequest } from "../agents/omp/omp-btw.ts";
 import { ConversationNotStarted, ConversationUnavailable } from "../agents/common/conversation-shared.ts";
 import { catalogLocate, handleSideQuestionRequest } from "../panes/side-question.ts";
 import { paneContext } from "../agents/common/pane-context.ts";
-import { handleSessionHistoryRequest, handleSessionResumeRequest, SESSION_HISTORY_PATH, SESSION_RESUME_PATH } from "./session-history-routes.ts";
+import { handleSessionContinueRequest, handleSessionHistoryRequest, handleSessionResumeRequest, SESSION_CONTINUE_PATH, SESSION_HISTORY_PATH, SESSION_RESUME_PATH } from "./session-history-routes.ts";
+import { findContinuesExecutable } from "../panes/continues.ts";
+import { hcMachine } from "../herdr-core/runtime.ts";
+import { paneTranscript } from "../panes/transcript-paths.ts";
 import { setRequestRoute } from "../platform/http.ts";
 import { errorResponse } from "../herdr/worded-errors.ts";
 import { handlePaneModelRequest } from "../panes/pane-model.ts";
@@ -41,7 +44,8 @@ export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
   const { serialize, settleAfterTyping, personTyped, machines, agents } = ctx.services.core;
   // A PC proxy sends its full token for watchers too, with an opt-out from profile refresh.
   const checkAgentProfile = !readOnly && url.searchParams.get("profile-recheck") !== "0";
-  const agentsResponse = await handleAgentsRequest(request, pathname, agents, (kind) => agentOffered(kind, checkAgentProfile));
+  const agentsResponse = await handleAgentsRequest(request, pathname, agents, (kind) => agentOffered(kind, checkAgentProfile),
+    async () => hcMachine() === null && (await findContinuesExecutable(agentDetector, checkAgentProfile)) !== null);
   if (agentsResponse) return agentsResponse;
 
   const installResponse = await agentInstaller.handle(request, pathname);
@@ -113,6 +117,18 @@ export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
     setRequestRoute(SESSION_RESUME_PATH);
     // agent.start can legitimately take a minute; Bun's default idle timeout is shorter
     return handleSessionResumeRequest(request, { readOnly, agents, stores: { codexHome: options.codexHome, opencodeDb: options.opencodeDb, hermesHome: options.hermesHome }, holdOpen: (seconds) => ctx.timeout(request, seconds) });
+  }
+
+  if (pathname === SESSION_CONTINUE_PATH) {
+    setRequestRoute(SESSION_CONTINUE_PATH);
+    return handleSessionContinueRequest(request, {
+      readOnly,
+      stores: { codexHome: options.codexHome, opencodeDb: options.opencodeDb, hermesHome: options.hermesHome },
+      continuesExecutable: () => findContinuesExecutable(agentDetector),
+      paneTranscript: (paneId, codexHome, snapshot, devinDbPath, opencodeDb, hermesHome) =>
+        paneTranscript(paneId, codexHome, snapshot, devinDbPath ?? options.devinDbPath, opencodeDb, hermesHome, options.grokHome, options.museData),
+      holdOpen: (seconds) => ctx.timeout(request, seconds),
+    });
   }
 
   const interaction = agents.interaction({

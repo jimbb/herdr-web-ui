@@ -51,7 +51,7 @@ export const {
   fetchSession, searchPaneConversation, fetchPluginActions, runPluginAction, fetchPluginActionStatus,
   fetchPaneScroll, scrollPane, findPane, fetchPaneSelection, closePane, focusPane, fetchPaneModel,
   fetchAgentModels, changePaneModel, renamePane, renameAgent, zoomPane, swapPane, setSplitRatio, resizePane,
-  clearPane, fetchAgentKinds, fetchAgentCatalog, startAgentInstall, fetchIntegrations, fetchAgentCommands,
+  clearPane, fetchAgents, fetchAgentKinds, fetchAgentCatalog, startAgentInstall, fetchIntegrations, fetchAgentCommands,
   fetchPaneOmoActivity, fetchPaneBackgroundAgent, fetchPaneArtifacts, fetchPaneBtw, askSideQuestion,
   closeSideQuestion, fetchPanePlan, fetchPaneFiles, fetchPaneDocuments, answerPanePrompt,
 } = host.panes;

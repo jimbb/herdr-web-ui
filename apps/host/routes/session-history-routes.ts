@@ -1,11 +1,13 @@
 /** History contains prompt text. Watchers cannot read it or resume a session. */
-import { type AgentController, resumeTimedOut, type HistoryFault, type StoreOptions } from "../core/index.ts";
+import { type AgentController, continueHistory, continueTimedOut, CONTINUE_SESSION_ID, type ContinueOptions, resumeTimedOut, type HistoryFault, type StoreOptions } from "../core/index.ts";
+import { continuesTargetForAgent } from "../../../packages/protocol/continues.ts";
 import { isSessionHistoryAgent } from "../panes/session-history.ts";
 import { badRequest, jsonResponse, readJsonObject } from "../platform/http.ts";
 import { errorResponse } from "../herdr/worded-errors.ts";
 
 export const SESSION_HISTORY_PATH = "/api/sessions/history";
 export const SESSION_RESUME_PATH = "/api/sessions/resume";
+export const SESSION_CONTINUE_PATH = "/api/sessions/continue";
 
 const CLAUDE_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STORE_KEY = /^[0-9a-f]{24}$/;
@@ -62,5 +64,40 @@ export async function handleSessionResumeRequest(request: Request, options: Hist
   let timer: ReturnType<typeof setTimeout> | undefined;
   const due = options.deadline ?? new Promise<void>((resolve) => { timer = setTimeout(resolve, RESUME_ANSWER_MS); });
   const deadline = due.then(() => { late = true; return failure(resumeTimedOut()); });
+  try { return await Promise.race([work, deadline]); } finally { clearTimeout(timer); }
+}
+
+/**
+ * POST /api/sessions/continue (SessionContinueRequest): hands off an agent session to a different agent via
+ * `continues resume <id> --in <target> --no-tui` in a fresh tab of `workspace_id` (core/session-history.ts continueHistory).
+ */
+export async function handleSessionContinueRequest(request: Request, options: { readOnly: boolean; holdOpen?: (seconds: number) => void; deadline?: Promise<void> } & ContinueOptions): Promise<Response> {
+  if (request.method !== "POST") return badRequest("method_not_allowed", "use POST");
+  if (options.readOnly) return jsonResponse({ error: { code: "read_only", message: "this device can only watch" } }, 403);
+  const body = await readJsonObject<{ workspace_id?: unknown; target?: unknown; pane_id?: unknown; session?: unknown }>(request);
+  if (body instanceof Response) return body;
+  options.holdOpen?.(RESUME_BUDGET_S);
+  if (typeof body.workspace_id !== "string" || body.workspace_id === "") return badRequest("missing_workspace_id", "workspace_id is required");
+  if (typeof body.target !== "string" || body.target === "") return badRequest("invalid_target", "target is required");
+  const continuesTarget = continuesTargetForAgent(body.target);
+  if (continuesTarget === null) return badRequest("invalid_target", "continues does not support that target agent");
+  if (body.pane_id !== undefined && (typeof body.pane_id !== "string" || body.pane_id === "")) return badRequest("invalid_pane_id", "pane_id must name a pane");
+  let session: { agent: string; id: string; cwd?: string | null } | null = null;
+  if (body.session !== undefined) {
+    if (body.session === null || typeof body.session !== "object" || Array.isArray(body.session)) return badRequest("invalid_session", "session must be an object");
+    const raw = body.session as { agent?: unknown; id?: unknown; cwd?: unknown };
+    if (typeof raw.agent !== "string" || raw.agent === "" || typeof raw.id !== "string" || !CONTINUE_SESSION_ID.test(raw.id)) {
+      return badRequest("invalid_session", "session.agent and a valid session.id are required");
+    }
+    if (raw.cwd !== undefined && raw.cwd !== null && typeof raw.cwd !== "string") return badRequest("invalid_session", "session.cwd must be a string");
+    session = { agent: raw.agent, id: raw.id, ...(raw.cwd !== undefined ? { cwd: raw.cwd } : {}) };
+  }
+  if (body.pane_id === undefined && session === null) return badRequest("missing_session", "pane_id or session is required");
+  let late = false;
+  const work = continueHistory({ workspaceId: body.workspace_id, targetKind: body.target, continuesTarget, paneId: body.pane_id as string | undefined, session }, options, () => late)
+    .then(result => "status" in result ? failure(result) : jsonResponse(result), errorResponse);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const due = options.deadline ?? new Promise<void>((resolve) => { timer = setTimeout(resolve, RESUME_ANSWER_MS); });
+  const deadline = due.then(() => { late = true; return failure(continueTimedOut()); });
   try { return await Promise.race([work, deadline]); } finally { clearTimeout(timer); }
 }

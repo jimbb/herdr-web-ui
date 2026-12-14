@@ -7,6 +7,9 @@ import type { HerdrPane, PaneDirection } from "../../../packages/protocol/protoc
 import { authenticate, declinePendingKey, movePaneBeside, shareSeen, swapPaneWith } from "./lib/api.ts";
 import { queueBadgeCounts, useAgentQueue } from "./lib/agentQueue.ts";
 import { AgentQueueDialog, QueueFootEntry } from "./components/AgentQueueDialog.tsx";
+import type { ContinueInTarget } from "./components/ContinueInDialog.tsx";
+import { canContinueAgent, filterContinueTargets } from "../../../packages/protocol/continues.ts";
+import { useContinuesByMachine } from "./lib/useContinuesOffered.ts";
 import { openGroupItems, useGroupClosedWhenEmpty, useMoreMenu } from "./lib/moreMenu.ts";
 import { displayPaneTitle, tabPaneTitle } from "./components/SidebarParts.tsx";
 import { endSignIn } from "./lib/signOut.ts";
@@ -366,6 +369,9 @@ export function App() {
   const { settingsOpen, setSettingsOpen, settingsLinkPage, setSettingsLinkPage, settingsLinkSection, setSettingsLinkSection, settingsPage, settingsSection, setSettingsSection, closeSettings, closeSettingsForLanding, onSettingsPage } = useSettingsDialog(initialLink);
   const { queueSnapshot, setQueueSnapshot, queueOpen, setQueueOpen, queueSupported } = useAgentQueue(locked, health ? health.agent_queue === true : null);
   const { newSessionOpen, setNewSessionOpen, newPrefill, setNewPrefill, newFields, setNewFields, pendingCreate, newSessionPending, newTab, setNewTab, sessionHistory, setSessionHistory, worktreeFor, setWorktreeFor } = useNewSessionState({ initialLink, watching: auth?.role === "watch" });
+  const [continueInTarget, setContinueInTarget] = useState<ContinueInTarget | null>(null);
+  const continuesByMachine = useContinuesByMachine(machines, viewOnly);
+  useEffect(() => { if (continueInTarget && viewOnly(continueInTarget.machineId)) setContinueInTarget(null); }, [continueInTarget, auth?.role, machines]);
   const { connected, setConnected, connectedBefore, setConnectedBefore, paneLost, outputStopped, setOutputStopped, reportedBy, setReportedBy } = useConnectionChip();
   const { notifications, setNotifications, pushOn, setPushOn, pushOnRef } = useNotificationState();
   const { receive: receivePreferences, saveError: settingsSaveError, paused: settingsSavePaused, retrying: settingsSaveRetrying, retry: retrySettingsSave, resubscribed: preferencesResubscribed, disconnected: preferencesDisconnected, closed: preferencesClosed, known: sharedSettingsKnown } = usePreferencesSync(locked === false);
@@ -594,11 +600,11 @@ export function App() {
       finishPaneTiming(paneStorageId(selectedMachineId, selectedPaneId), () => paneContentPresented(contentKey) && !paneCovered());
   }, [contentKey, contentReady, dialogCover, drawerOpen, selectedMachineId, selectedPaneId]);
   const panePresence = useCallback((): PanePresence => !(locked === false && linkLanded && pendingFile.current === null && pendingCreate.current === null
-    && !drawerOpen && !settingsOpen && !newSessionOpen && !fapOpen && !queueOpen
+    && !drawerOpen && !settingsOpen && !newSessionOpen && !fapOpen && !queueOpen && !continueInTarget
     && !(filesOpen && !filesDocked) && !machineDialog && !paletteOpen && !diffViewing && !(viewing && !fileDocked)
     && !dialogCover && !paneCovered() && !inbox.shown) ? "covered"
     : contentReady && paneContentPresented(contentKey) ? "front" : "loading",
-  [locked, linkLanded, inbox.shown, drawerOpen, settingsOpen, newSessionOpen, fapOpen, queueOpen, filesOpen, filesDocked, machineDialog, paletteOpen, diffViewing, viewing, fileDocked, dialogCover, contentReady, contentKey]);
+  [locked, linkLanded, inbox.shown, drawerOpen, settingsOpen, newSessionOpen, fapOpen, queueOpen, continueInTarget, filesOpen, filesDocked, machineDialog, paletteOpen, diffViewing, viewing, fileDocked, dialogCover, contentReady, contentKey]);
   const agentOf = (machineId: string, paneId: string) => machines.find((machine) => machine.id === machineId)?.snapshot?.panes.find((pane) => pane.pane_id === paneId)?.agent;
   const { pickView, setView } = usePaneViewPicks({ setViewPicks, setNotificationViewTarget, setTerminalPeek, setLens, setAutoSelected, selectedPaneId, selectedMachineId, view, agentOf });
   const { unsentFor, openUnsent, closeUnsent, recover } = useUnsentRecovery({ selectedMachineId, selectedPaneId, setView, pickView });
@@ -953,7 +959,7 @@ export function App() {
           {listError && <div className="error-state" role="alert"><p>{listError}</p><button className="btn" onClick={() => void load()}>{t("Retry")}</button></div>}
           <RenderBoundary resetKey={null} fallback={(retry) => <RegionCrash message={t("The sidebar can't be shown.")} retry={retry} />}>
             <CrashProbe region="sidebar" />
-            <ReorderContext.Provider value={reorderCoordinator}><MachineSidebar machines={sidebarMachines} allMachines={machines} watching={auth?.role === "watch"} appLayout={appLayoutOn} drawerOpen={drawerOpen} filterRequest={sidebarFilterRequest} selectedMachineId={selectedMachineId} selectedPaneId={selectedPaneId} actions={actions} onSelect={(machineId, paneId) => { if (fapOpen) closeFapSurface(); selectTarget(machineId, paneId); }} closeDrawer={() => setDrawerOpen(false)} onUsageLogin={(paneId) => { selectTarget("local", paneId, "terminal"); void load(); }} onSetup={(machine, update = false) => { setUpdateRemote(update); setMachineDialog(machine); }} onNew={openNewOn}
+            <ReorderContext.Provider value={reorderCoordinator}><MachineSidebar machines={sidebarMachines} allMachines={machines} watching={auth?.role === "watch"} appLayout={appLayoutOn} drawerOpen={drawerOpen} filterRequest={sidebarFilterRequest} selectedMachineId={selectedMachineId} selectedPaneId={selectedPaneId} actions={actions} onSelect={(machineId, paneId) => { if (fapOpen) closeFapSurface(); selectTarget(machineId, paneId); }} closeDrawer={() => setDrawerOpen(false)} continuesByMachine={continuesByMachine} onContinueIn={setContinueInTarget} onUsageLogin={(paneId) => { selectTarget("local", paneId, "terminal"); void load(); }} onSetup={(machine, update = false) => { setUpdateRemote(update); setMachineDialog(machine); }} onNew={openNewOn}
               carrierLost={carrierLost === null ? null : { at: carrierLost, retry: () => void load() }}
               footerStart={<>{setupRow}{queueSupported && <QueueFootEntry snapshot={queueSnapshot} onOpen={() => actions.openQueue?.()} />}</>} inbox={modeOffered && !inMode ? { open: () => { actions.counted?.("inbox", "button"); enterInbox(); } } : null} /></ReorderContext.Provider>
           </RenderBoundary>
@@ -1039,6 +1045,13 @@ export function App() {
           paneDragLeave={paneDragLeave} paneDrop={paneDrop} dividers={dividers} resizeDivider={resizeDivider} gridPreview={gridPreview} actions={actions}
           tabsInHeader={tabsInHeader} tabSheet={tabSheet} closeTabSheet={closeTabSheet} classicStripInHeader={classicStripInHeader} paneHeadInMore={paneHeadInMore}
           paneSplit={paneSplit}
+          continueInFor={(machineId, target) => {
+            if (viewOnly(machineId) || !target.agent) return null;
+            const offer = continuesByMachine.get(machineId);
+            if (!offer?.continues || !canContinueAgent(target.agent) || filterContinueTargets(offer.agents, target.agent).length === 0) return null;
+            const agent = target.agent;
+            return () => setContinueInTarget({ machineId, workspaceId: target.workspace_id, paneId: target.pane_id, session: { agent, title: displayPaneTitle(target) || agent, cwd: target.cwd ?? null } });
+          }}
           inboxPanes={{ shown: inbox.shown, cold: inbox.cold, inMode, threadDrawn,
             top: inboxWide && <ActivityThreadTop note={<HeaderNote note={herdrPrefixWaiting ? t("herdr prefix: press a key") : note} />}
               thread={!inbox.shown && note === null ? inboxThread : null}
@@ -1085,7 +1098,15 @@ export function App() {
         selectTargetRef={selectTargetRef} selectedPane={selectedPane} picturesByDefault={picturesByDefault} view={view} pickView={pickView} unsentFor={unsentFor}
         closeUnsent={closeUnsent} recover={recover} actions={actions} sidebarMachines={sidebarMachines} closeNewSession={closeNewSession}
         closeSessionHistory={closeSessionHistory} recentResumes={recentResumes} rememberResume={rememberResume} sessionHistoryWorkspace={sessionHistoryWorkspace}
-        filesDialog={filesDialog} inMode={inMode} />
+        filesDialog={filesDialog} inMode={inMode}
+        continueIn={{ target: continueInTarget, agents: (machineId) => continuesByMachine.get(machineId)?.agents, close: () => setContinueInTarget(null),
+          continued: (machineId, paneId) => {
+            setContinueInTarget(null);
+            actions.agentStarted(machineId, paneId);
+            if (inMode) openThread(machineId, paneId);
+            else selectTarget(machineId, paneId);
+            void load();
+          } }} />
       <MachineContext.Provider value="local">
         <AgentQueueDialog open={queueOpen !== false} initialTaskId={typeof queueOpen === "string" ? queueOpen : undefined} snapshot={queueSnapshot} watching={auth?.role === "watch"} defaultFolder={selectedMachineId === "local" ? (selectedPane?.foreground_cwd ?? selectedPane?.cwd ?? null) : null} onClose={() => setQueueOpen(false)} onChange={setQueueSnapshot} onOpenPane={(paneId) => { setQueueOpen(false); selectTarget("local", paneId); void load(); }} />
       </MachineContext.Provider>

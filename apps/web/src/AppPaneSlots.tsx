@@ -126,6 +126,8 @@ export interface AppPaneSlotsProps {
   /** the agent inbox mode (App.tsx): its list over the pane, a cold list keeping no pane mounted, an open thread
    *  drawn alone with no tab row or split, its wide top bar, its phone list screen and the wide "choose one" */
   inboxPanes?: AppPaneSlotsInbox | null;
+  /** Continue in… for a pane whose agent its PC can hand off (App.tsx), as its pane menu offers it */
+  continueInFor?: ((machineId: string, target: HerdrPane) => (() => void) | null) | undefined;
 }
 
 export interface AppPaneSlotsInbox {
@@ -145,7 +147,7 @@ export function AppPaneSlots({
   renameRequest, clearRenameRequest, closeTabRequest, clearCloseTabRequest, paneActionsRef, openFile, setConnected, setConnectedBefore, paneLost, setOutputStopped,
   setReportedBy, handleServerMessage, picks, selectPane, selectedPane, selectedWorkspace, targetHerdr, selectedTitle, tabPanelLabel, terminalAttach, lenses, view,
   pickView, setView, openUnsent, splitOn, others, shownSlots, rects, follows, activateSlot, closeSlot, selectInSlot, dockSide, splitDragOn, paneDragOver, paneDragLeave,
-  paneDrop, dividers, resizeDivider, gridPreview, actions, tabsInHeader, tabSheet, closeTabSheet, classicStripInHeader, paneHeadInMore, paneSplit, inboxPanes = null
+  paneDrop, dividers, resizeDivider, gridPreview, actions, tabsInHeader, tabSheet, closeTabSheet, classicStripInHeader, paneHeadInMore, paneSplit, inboxPanes = null, continueInFor
 }: AppPaneSlotsProps) {
   const t = useT();
   const listShown = inboxPanes?.shown === true;
@@ -240,6 +242,7 @@ export function AppPaneSlots({
                 onOpenInHalf={wideScreen && !threadDrawn ? (id, side) => dockSide({ machineId, paneId: id }, side) : undefined}
                 onRecoverUnsent={(target) => openUnsent({ machineId, pane: target })}
                 onSearchConversation={(target) => searchable(machineId, target, lensOf(target)) && !(slotPeek !== null && target.pane_id === pane?.pane_id) ? () => requestSearch(slot, machineId, target.pane_id) : null}
+                onContinueIn={continueInFor ? (target) => continueInFor(machineId, target) : undefined}
                 onNewTab={workspace ? () => { tally(() => usageCounters.paneUse("new_tab_by_button", machineId)); actions.openNewTab(active ? undefined : { machineId, workspaceId: workspace.workspace_id }); } : undefined}
                 onNewTerminal={workspace ? () => { tally(() => usageCounters.paneUse("new_tab_by_button", machineId)); return actions.openTerminalTab(active ? undefined : { machineId, workspaceId: workspace.workspace_id }); } : undefined}
                 onMoveToWorkspace={(tabId, workspaceId) => actions.moveTabToWorkspace({ machineId, tabId, workspaceId })}

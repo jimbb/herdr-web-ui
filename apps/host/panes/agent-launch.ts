@@ -2,7 +2,16 @@ import { freeAgentName } from "./agent-name.ts";
 import { launchedAgents } from "./launched-agents.ts";
 import { agentDriver } from "../agents/agent-driver.ts";
 import { shellAgentExecutable, startShellAgent, type ShellAgentLocator } from "../agents/shell-agents.ts";
-import { HerdrError, paneGet, sessionSnapshot } from "../herdr/client.ts";
+import { HerdrError, paneGet, paneProcessInfo, paneSendKeys, paneSendText, sessionSnapshot } from "../herdr/client.ts";
+import { SHELL_AGENTS } from "../agents/shell-agents.ts";
+import { paneShell } from "../agents/common/shell-agent.ts";
+import { isDevinProcess } from "../agents/devin/devin-session.ts";
+import { isKiroChatProcess } from "../agents/kiro/kiro.ts";
+import { cmdQuote, plainPosixShell, shellCommandLine } from "../platform/shell-quote.ts";
+import { psQuote } from "../platform/powershell.ts";
+import { processAgent, reportedAgent, type ProgramPlatform } from "../../../packages/hc/agent-identity.ts";
+import { labelledAgent } from "../../../packages/protocol/supported-agents.ts";
+import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
 import { ovisWriter, inputController } from "../terminal/input-ledger.ts";
 import { requestFault } from "../herdr/worded-errors.ts";
 import type { ApprovalHub } from "../approvals/hub.ts";
@@ -144,5 +153,155 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
     };
   } finally {
     resumeLock?.[Symbol.dispose]();
+  }
+}
+
+type ContinueProcessInfo = { shell_pid?: number | null; foreground_process_group_id?: number | null; foreground_processes?: readonly { pid?: number | null; name?: string | null; argv?: readonly unknown[] | null }[] };
+
+export interface ContinueLaunchOptions {
+  continuesExecutable: string;
+  sessionId: string;
+  targetKind: string;
+  continuesTarget: string;
+  cwd?: string | null;
+  platform?: string;
+  settingsDir?: string;
+  paneProcesses?: (paneId: string) => Promise<ContinueProcessInfo | undefined>;
+  readPane?: (paneId: string) => Promise<Pick<HerdrPane, "agent"> | undefined>;
+  sendText?: (paneId: string, text: string) => Promise<unknown>;
+  sendKeys?: (paneId: string, keys: string[]) => Promise<unknown>;
+  shellTimeoutMs?: number;
+  startTimeoutMs?: number;
+}
+
+const normalizeContinueKind = (kind: string | null | undefined): string | null => {
+  if (!kind) return null;
+  const canonical = reportedAgent(labelledAgent(kind)) ?? kind;
+  if (canonical === "dsh") return "dsh-tui";
+  if (canonical === "caveman-code") return "caveman";
+  if (canonical === "qwen-code") return "qwen";
+  return canonical;
+};
+
+const sameContinueKind = (detected: string | null | undefined, targetKind: string): boolean => {
+  const left = normalizeContinueKind(detected);
+  const right = normalizeContinueKind(targetKind);
+  return left !== null && right !== null && left === right;
+};
+
+const processMatchesContinueKind = (
+  entry: { name?: string | null; argv?: readonly unknown[] | null },
+  targetKind: string,
+  platform: ProgramPlatform,
+): boolean => {
+  if (sameContinueKind(entry.name, targetKind)) return true;
+  const argv = entry.argv?.length ? entry.argv.map(String) : entry.name ? [entry.name] : null;
+  if (!argv) return false;
+  const fromCatalog = processAgent(argv, platform);
+  if (sameContinueKind(fromCatalog, targetKind)) return true;
+  const normalizedTarget = normalizeContinueKind(targetKind);
+  if (normalizedTarget && Object.hasOwn(SHELL_AGENTS, normalizedTarget) && SHELL_AGENTS[normalizedTarget]!(argv)) return true;
+  if (normalizedTarget === "devin" && isDevinProcess(argv)) return true;
+  if (normalizedTarget === "kiro" && isKiroChatProcess(argv)) return true;
+  return false;
+};
+
+const isIdleShell = (info: ContinueProcessInfo | null | undefined, platform: string): boolean => {
+  const shellPid = info?.shell_pid;
+  const processes = info?.foreground_processes ?? [];
+  if (shellPid == null || processes.length !== 1) return false;
+  const [front] = processes;
+  if (front?.pid !== shellPid) return false;
+  if (platform === "win32") return true;
+  if (info?.foreground_process_group_id != null && info.foreground_process_group_id !== shellPid) return false;
+  return plainPosixShell((front.argv ?? []).map(String));
+};
+
+/**
+ * Hands an existing session off to `targetKind` with `continues resume <id> --in <target> --no-tui`, typed into a
+ * fresh tab's idle shell, with the launch arguments Ovis gives that agent (its approvals hook) after `--`.
+ */
+export async function continueAgentLaunch(
+  paneId: string,
+  options: ContinueLaunchOptions,
+): Promise<{ agent_started: true } | { agent_started: false; error: { code: string; message: string } }> {
+  let usedApprovals = false;
+  try {
+    if (hcMachine() !== null) {
+      return { agent_started: false, error: { code: "other_machine", message: "Continue in starts only on the PC that runs Ovis" } };
+    }
+    const kind = options.targetKind;
+    const platform = options.platform ?? process.platform;
+    const { launch } = agentDriver(kind);
+    let args: string[] | undefined;
+    if (approvals !== null && approvals.hub.handles(kind)) {
+      const probe = await approvals.probe(kind);
+      const cmdPath = capabilities().launcher && platform !== "win32" ? probe?.executable : null;
+      const projectCwd = !launch.shell && launch.projectSettings ? (options.cwd ?? await paneGet(paneId).then((pane) => pane.cwd ?? null, () => null)) : null;
+      args = approvals.hub.launchArgs(kind, paneId, undefined, !(launch.shell && launch.mod) || cmdPath ? probe?.version ?? null : null, projectCwd);
+      usedApprovals = true;
+    }
+    const extraArgs = args === undefined ? [] : !launch.shell && launch.args ? launch.args(kind, args, { platform, dir: options.settingsDir }) : args;
+    const env: Record<string, string> = { CONTINUES_OVIS: "1" };
+    const readProcesses = options.paneProcesses ?? ((id: string) => paneProcessInfo(id));
+    const sendText = options.sendText ?? ((id: string, text: string) => paneSendText(id, text));
+    const sendKeys = options.sendKeys ?? ((id: string, keys: string[]) => paneSendKeys(id, keys));
+    const shellDeadline = Date.now() + (options.shellTimeoutMs ?? 10_000);
+    let shellInfo: ContinueProcessInfo | undefined;
+    for (;;) {
+      shellInfo = await readProcesses(paneId).catch(() => undefined);
+      if (isIdleShell(shellInfo, platform)) break;
+      if (Date.now() >= shellDeadline) throw new HerdrError("agent_pane_busy", `pane ${paneId} has no idle shell in front`);
+      await Bun.sleep(100);
+    }
+    const continuesArgs = [
+      "resume", options.sessionId, "--in", options.continuesTarget, "--no-tui",
+      ...(extraArgs.length > 0 ? ["--", ...extraArgs] : []),
+    ];
+    if (platform !== "win32") {
+      const envPairs = Object.entries(env).map(([name, value]) => `${name}=${value}`);
+      const command = shellCommandLine("posix", "/usr/bin/env", [...envPairs, options.continuesExecutable, ...continuesArgs]);
+      await sendText(paneId, `${command}\r`);
+      const startDeadline = Date.now() + (options.startTimeoutMs ?? 30_000);
+      let seenActivity = false;
+      let targetDetected = false;
+      const readPane = options.readPane ?? (options.paneProcesses ? async () => undefined : (id: string) => paneGet(id).catch(() => undefined));
+      const programPlatform: ProgramPlatform = platform === "darwin" ? "macos" : platform === "linux" ? "linux" : "posix";
+      for (;;) {
+        const [info, pane] = await Promise.all([
+          readProcesses(paneId).catch(() => undefined),
+          readPane(paneId).catch(() => undefined),
+        ]);
+        const processes = info?.foreground_processes ?? [];
+        const idle = isIdleShell(info, platform);
+        if (sameContinueKind(pane?.agent, kind) || processes.some((entry) => processMatchesContinueKind(entry, kind, programPlatform))) {
+          targetDetected = true;
+          break;
+        }
+        if (!idle && processes.length > 0) seenActivity = true;
+        else if (seenActivity && idle) throw new Error("continues exited before starting the target agent");
+        if (Date.now() >= startDeadline) break;
+        await Bun.sleep(150);
+      }
+      if (!targetDetected) {
+        if (seenActivity) return { agent_started: false, error: { code: "agent_still_starting", message: `${options.targetKind} is still starting in the new tab.` } };
+        throw new Error("continues did not start in the pane");
+      }
+    } else {
+      const shell = paneShell(String(shellInfo?.foreground_processes?.[0]?.argv?.[0] ?? "powershell.exe"));
+      const command = shell === "cmd"
+        ? `${Object.entries(env).map(([name, value]) => {
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error("invalid environment variable name");
+          return `set ${cmdQuote(`${name}=${value}`)}`;
+        }).join(" && ")} && ${shellCommandLine("cmd", options.continuesExecutable, continuesArgs)}`
+        : `${Object.entries(env).map(([name, value]) => `$env:${name}=${psQuote(value)}`).join("; ")}; ${shellCommandLine("powershell", options.continuesExecutable, continuesArgs)}`;
+      await sendText(paneId, command);
+      await sendKeys(paneId, ["Enter"]);
+    }
+    launchedAgents.launched(paneId, kind);
+    return { agent_started: true };
+  } catch (error) {
+    if (usedApprovals) approvals?.hub.forget(paneId);
+    return { agent_started: false, error: requestFault(error, "agent_start_failed") };
   }
 }

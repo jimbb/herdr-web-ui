@@ -3,13 +3,20 @@
  * Re-check the source before launch and the started process afterwards, even when the shell inherited
  * the right environment. A startup script can select a different store.
  */
-import type { SessionHistoryAgent, SessionHistoryResponse, SessionResumeRequest, SessionResumeResponse, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
+import { basename, dirname } from "node:path";
+import type { SessionContinueResponse, SessionHistoryAgent, SessionHistoryResponse, SessionResumeRequest, SessionResumeResponse, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
+import { continuesTargetForAgent } from "../../../packages/protocol/continues.ts";
+import { rolloutThread } from "../agents/codex/codex.ts";
+import { resolveAgent } from "../agents/common/pane-context.ts";
+import { ConversationNotStarted, ConversationUnavailable } from "../agents/common/conversation-shared.ts";
+import { paneTranscript, type NativeTranscript } from "../panes/transcript-paths.ts";
+import { findContinuesExecutable } from "../panes/continues.ts";
 import { claudeRecordOnlyIn, claudeStoreOf, herdrLaunchSource, hintedClaudeSource, paneClaudeSource, processLaunchSource, windowsShellClaude, type PaneProcess } from "../agents/claude/claude-store.ts";
 import { AmbiguousClaudeStore, isClaudeProcess, type ClaudeSource } from "../agents/claude/claude-sessions.ts";
-import { coreConnection } from "../herdr-core/runtime.ts";
+import { coreConnection, hcMachine } from "../herdr-core/runtime.ts";
 import { capabilities } from "../runtime/capabilities.ts";
 import type { AgentController } from "./agent-controller.ts";
-import type { agentLaunch } from "../panes/agent-launch.ts";
+import { continueAgentLaunch, type agentLaunch, type ContinueLaunchOptions } from "../panes/agent-launch.ts";
 import { recentProcessTable } from "../agents/common/agent-processes.ts";
 import { HerdrError, herdrSocketPath, paneProcessInfo, sessionSnapshot, tabClose, tabCreate } from "../herdr/client.ts";
 import { listSessions, type SessionHistoryOptions } from "../panes/session-history.ts";
@@ -240,6 +247,113 @@ export async function resumeHistory(
       await close();
       return refuse(409, "launch_store_changed", "the new tab's shell chose another Claude store, so its tab was closed");
     }
+  }
+  return { action: "created", workspace_id: created.tab.workspace_id, pane_id: created.root_pane.pane_id, ...launched };
+}
+
+export interface ContinueOptions extends StoreOptions {
+  continuesExecutable?: () => Promise<string | null>;
+  paneTranscript?: (paneId: string, codexHome?: string, snapshot?: SessionSnapshot, devinDbPath?: string, opencodeDb?: string, hermesHome?: string) => Promise<NativeTranscript>;
+  continueLaunch?: (paneId: string, launch: ContinueLaunchOptions) => ReturnType<typeof continueAgentLaunch>;
+}
+
+export const CONTINUE_SESSION_ID = /^[A-Za-z0-9_][A-Za-z0-9_.:+-]{0,255}$/;
+const FILE_SESSION_ID = /(?:^|[_-])([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i;
+export const continueTimedOut = () => refuse(504, "continue_timed_out", "continuing took too long, so it was stopped; a tab it started is closed once its start ends");
+
+function paneAgentSessionId(agent: string, info: { agent?: string; kind?: string; value?: string } | null | undefined): string | null {
+  if (info?.agent !== agent || typeof info.value !== "string") return null;
+  if (info.kind === "id") return CONTINUE_SESSION_ID.test(info.value) ? info.value : null;
+  return info.kind === "path" ? FILE_SESSION_ID.exec(info.value.split(/[/\\]/).at(-1) ?? "")?.[1] ?? null : null;
+}
+
+function sessionFromTranscript(transcript: NativeTranscript): { agent: string | null; id: string | null } {
+  switch (transcript.source) {
+    case "claude-transcript": return { agent: "claude", id: basename(transcript.path, ".jsonl") || null };
+    case "codex-transcript": return { agent: "codex", id: rolloutThread(transcript.path) };
+    case "agy-transcript": return { agent: "agy", id: ("agy" in transcript ? transcript.agy?.session : undefined) ?? null };
+    case "grok-transcript": return { agent: "grok", id: basename(dirname(transcript.path)) || null };
+    case "cmd-transcript": return { agent: "cmd", id: basename(transcript.path, ".jsonl") || null };
+    case "opencode-transcript": return { agent: "opencode", id: transcript.session || null };
+    case "devin-transcript": return { agent: "devin", id: transcript.session || null };
+    case "copilot-transcript": return { agent: "copilot", id: basename(dirname(transcript.path)) || null };
+    case "kimi-transcript": return { agent: "kimi", id: basename(dirname(transcript.path)) || null };
+    case "kiro-transcript": return { agent: "kiro", id: transcript.session || null };
+    case "dsh-transcript": return { agent: "dsh-tui", id: basename(dirname(transcript.path)) || null };
+    default: return { agent: null, id: null };
+  }
+}
+
+export interface ContinueQuery {
+  workspaceId: string;
+  targetKind: string;
+  continuesTarget: string;
+  paneId?: string | undefined;
+  session: { agent: string; id: string; cwd?: string | null } | null;
+}
+
+/**
+ * Hands an agent session off to a different agent: `continues resume <id> --in <target> --no-tui` in a fresh tab of
+ * `workspaceId`, the session the pane's agent reports or its native transcript names, or a listed session.
+ */
+export async function continueHistory({ workspaceId, targetKind, continuesTarget, paneId, session }: ContinueQuery, options: ContinueOptions, late: () => boolean): Promise<SessionContinueResponse | HistoryFault> {
+  if (hcMachine() !== null) return refuse(409, "other_machine", "Continue in starts only on the PC that runs Ovis");
+  const continuesExecutable = await (options.continuesExecutable ?? findContinuesExecutable)();
+  if (continuesExecutable === null) return refuse(409, "continues_unavailable", "continues is not installed on this PC");
+  const snapshot = await (options.snapshot ?? sessionSnapshot)();
+  if (!snapshot.workspaces.some((entry) => entry.workspace_id === workspaceId)) return refuse(404, "workspace_not_found", "no such workspace");
+  const sourcePane = paneId === undefined ? undefined : snapshot.panes.find((pane) => pane.pane_id === paneId);
+  if (paneId !== undefined) {
+    if (sourcePane === undefined) return refuse(409, "stale_source", "the pane the session was asked for is gone");
+    if (sourcePane.workspace_id !== workspaceId) return refuse(400, "pane_not_in_workspace", "pane_id must name a pane of the workspace");
+  }
+  let sourceAgent = session?.agent ?? (sourcePane ? resolveAgent(sourcePane).agent ?? null : null);
+  let sessionId = session?.id ?? null;
+  if (sessionId === null && sourcePane !== undefined) {
+    if (sourceAgent) {
+      sessionId = paneAgentSessionId(sourceAgent, sourcePane.agent_session);
+      if (sessionId === null && sourceAgent === "codex" && sourcePane.agent_session?.kind === "path") sessionId = rolloutThread(sourcePane.agent_session.value);
+    }
+    if (sessionId === null || sourceAgent === null) {
+      try {
+        const transcript = await (options.paneTranscript ?? paneTranscript)(sourcePane.pane_id, options.stores?.codexHome, snapshot as SessionSnapshot, undefined, options.stores?.opencodeDb, options.stores?.hermesHome);
+        const fromTranscript = sessionFromTranscript(transcript);
+        if (sourceAgent === null && fromTranscript.agent !== null) sourceAgent = fromTranscript.agent;
+        if (sessionId === null && fromTranscript.id !== null) sessionId = fromTranscript.id;
+      } catch (error) {
+        if (!(error instanceof ConversationUnavailable) && !(error instanceof ConversationNotStarted)) throw error;
+      }
+    }
+  }
+  if (sourceAgent === null) return refuse(409, "no_session_id", "this pane has no agent session to continue");
+  const sourceContinues = continuesTargetForAgent(sourceAgent);
+  if (sourceContinues === null) return refuse(400, "unsupported_source", "continues does not support continuing from that agent");
+  if (sourceContinues === continuesTarget || sourceAgent === targetKind) return refuse(400, "same_agent", "choose a different agent to continue in");
+  if (sessionId === null || !CONTINUE_SESSION_ID.test(sessionId)) return refuse(409, "no_session_id", "this pane has no saved session id yet to continue");
+  const cwd = (session?.cwd && session.cwd !== "" ? session.cwd : null)
+    ?? (sourcePane?.foreground_cwd && sourcePane.foreground_cwd !== "" ? sourcePane.foreground_cwd : null)
+    ?? (sourcePane?.cwd && sourcePane.cwd !== "" ? sourcePane.cwd : null)
+    ?? workspaceFolder(snapshot, workspaceId);
+  if (cwd === null) return refuse(409, "no_folder", "the workspace has no folder to open the new tab in");
+  let claudeEnv: Record<string, string> | null = null;
+  if (sourceAgent === "claude" && paneId !== undefined) {
+    claudeEnv = await paneStore(paneId, options, { reportedClaude: sourcePane?.agent === "claude" }).then((found) => found?.store.env ?? null, () => null);
+  }
+  const tabs: { create: typeof tabCreate; close: typeof tabClose } = options.tabs ?? { create: tabCreate, close: tabClose };
+  if (late()) return continueTimedOut();
+  const created = await tabs.create({ workspaceId, cwd, ...(claudeEnv === null ? {} : { env: claudeEnv }) });
+  const abandon = async (): Promise<HistoryFault> => { await tabs.close(created.tab.tab_id); return continueTimedOut(); };
+  if (late()) return await abandon();
+  const launched = await (options.continueLaunch ?? continueAgentLaunch)(created.root_pane.pane_id, {
+    continuesExecutable, sessionId, targetKind, continuesTarget, cwd,
+    ...(options.platform ? { platform: options.platform } : {}),
+    ...(options.paneProcesses ? { paneProcesses: options.paneProcesses } : {}),
+    ...(options.launchCheckMs !== undefined ? { shellTimeoutMs: options.launchCheckMs, startTimeoutMs: options.launchCheckMs } : {}),
+  });
+  if (late()) return await abandon();
+  if (!launched.agent_started && launched.error.code !== "agent_still_starting") {
+    await tabs.close(created.tab.tab_id).catch(() => {});
+    return refuse(launched.error.code === "other_machine" || launched.error.code === "agent_pane_busy" ? 409 : 502, launched.error.code, launched.error.message);
   }
   return { action: "created", workspace_id: created.tab.workspace_id, pane_id: created.root_pane.pane_id, ...launched };
 }

@@ -1,6 +1,6 @@
 import { workspaceRequests } from "./workspace-requests.ts";
 import { machinePath } from "../protocol/machines.ts";
-import type { WorkspaceMoved, CreateTabRequest, MoveTabRequest, MoveTabToWorkspaceRequest, TabMoved, TabMovedToWorkspace, OpenWorktreeRequest, SessionHistoryAgent, SessionHistoryResponse, SessionResumeRequest, SessionResumeResponse, TabCreated, WorktreeInventory, WorktreeOpened } from "../protocol/protocol.ts";
+import type { WorkspaceMoved, CreateTabRequest, MoveTabRequest, MoveTabToWorkspaceRequest, TabMoved, TabMovedToWorkspace, OpenWorktreeRequest, SessionHistoryAgent, SessionHistoryResponse, SessionResumeRequest, SessionResumeResponse, SessionContinueRequest, SessionContinueResponse, TabCreated, WorktreeInventory, WorktreeOpened } from "../protocol/protocol.ts";
 import { createTab as requestTab, historyUrl, resumeSession as requestResume, sessionHistory } from "./session-requests.ts";
 import { ApiError, routeMissing, type HostHttp } from "./host-http.ts";
 
@@ -23,6 +23,11 @@ export function createWorkspacesRequests(http: HostHttp) {
 
   function resumeSession(request: SessionResumeRequest, machineId = "local"): Promise<SessionResumeResponse> {
     return requestResume(postJson, machineId, request);
+  }
+
+  /** POST /api/sessions/continue: the session handed to another agent through `continues`, in a new tab */
+  function continueSession(request: SessionContinueRequest, machineId = "local"): Promise<SessionContinueResponse> {
+    return postJson(machinePath(machineId, "sessions/continue"), request);
   }
 
   /**
@@ -80,7 +85,7 @@ export function createWorkspacesRequests(http: HostHttp) {
 
   return {
     createWorkspace, createWorktree, listWorktrees, readWorktreeInventory, openWorktree, fetchSessionHistory,
-    resumeSession, sessionHistoryOffered, createTab, renameTab, moveTab, moveTabToWorkspace, closeTab,
+    resumeSession, continueSession, sessionHistoryOffered, createTab, renameTab, moveTab, moveTabToWorkspace, closeTab,
     renameWorkspace, moveWorkspace, closeWorkspace, removeWorktree,
   };
 }

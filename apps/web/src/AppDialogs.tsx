@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { NewSessionDialog } from "./components/NewSessionDialog.tsx";
 import { SessionHistory } from "./components/SessionHistory.tsx";
+import { ContinueInDialog, type ContinueInTarget } from "./components/ContinueInDialog.tsx";
+import type { AgentKind } from "../../../packages/protocol/protocol.ts";
 import { WorktreeRequestDialog } from "./components/WorktreeDialog.tsx";
 import { UnsentTextDialog } from "./components/UnsentText.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
@@ -120,6 +122,8 @@ export interface AppDialogsProps {
   filesDialog: (docked: boolean) => ReactNode;
   /** the agent inbox mode is on: the palette offers no row its shell has no place for */
   inMode?: boolean;
+  /** the Continue in… dialog's session, and each PC's agents it may hand off to (lib/useContinuesOffered.ts) */
+  continueIn?: { target: ContinueInTarget | null; agents: (machineId: string) => AgentKind[] | undefined; close(): void; continued(machineId: string, paneId: string): void };
 }
 
 /** The dialogs over the app (new workspace, history, PCs, settings, files, diffs, the palette): App opens and closes them. */
@@ -131,7 +135,7 @@ export function AppDialogs({
   settingsSection, closeSettings, onSettingsPage, newSessionOpen, newPrefill, setNewFields, newSessionPending, newTab, sessionHistory, worktreeFor, setWorktreeFor,
   settingsSaveError, settingsSavePaused, settingsSaveRetrying, retrySettingsSave, fileEditable, load, enableNotifications, selectTarget, selectTargetRef, selectedPane,
   picturesByDefault, view, pickView, unsentFor, closeUnsent, recover, actions, sidebarMachines, closeNewSession, closeSessionHistory, recentResumes, rememberResume,
-  sessionHistoryWorkspace, filesDialog, inMode = false
+  sessionHistoryWorkspace, filesDialog, inMode = false, continueIn
 }: AppDialogsProps) {
   const t = useT();
   return (
@@ -178,6 +182,18 @@ export function AppDialogs({
           selectTarget(sessionHistory.machineId, opened.pane_id);
           void load();
         }}
+        onContinued={(paneId) => {
+          closeSessionHistory();
+          actions.agentStarted(sessionHistory.machineId, paneId);
+          selectTarget(sessionHistory.machineId, paneId);
+          void load();
+        }}
+      /></MachineContext.Provider>}
+      {continueIn?.target && <MachineContext.Provider value={continueIn.target.machineId}><ContinueInDialog
+        target={continueIn.target}
+        availableAgents={continueIn.agents(continueIn.target.machineId)}
+        onClose={continueIn.close}
+        onContinued={(paneId) => continueIn.continued(continueIn.target!.machineId, paneId)}
       /></MachineContext.Provider>}
       {machineDialog && <MachineDialog updateRemote={updateRemote} machine={machineDialog === "new" ? undefined : machineDialog} preset={machineDialog === "new" ? addPcPreset ?? undefined : undefined} onClose={closeMachineDialog} onConnected={(id) => { closeMachineDialog(); selectTarget(id, null); void load(); }} />}
       <Droplet onOpen={(machineId, paneId) => {

@@ -3,7 +3,7 @@ import * as api from "./api.ts";
 import type { PullRequestTarget, RepoDiffQuery } from "@ovis/sdk/host";
 import { host } from "./host.ts";
 import type { HerdrIdentity } from "../../../../packages/protocol/machines.ts";
-import type { CreateTabRequest, CreateWorkspaceRequest, CreateWorktreeRequest, OpenWorktreeRequest, PaneDirection, PluginActionRequest, RemoveWorktreeRequest, SessionHistoryAgent, SessionResumeRequest, SplitPaneDirection } from "../../../../packages/protocol/protocol.ts";
+import type { CreateTabRequest, CreateWorkspaceRequest, CreateWorktreeRequest, OpenWorktreeRequest, PaneDirection, PluginActionRequest, RemoveWorktreeRequest, SessionContinueRequest, SessionHistoryAgent, SessionResumeRequest, SplitPaneDirection } from "../../../../packages/protocol/protocol.ts";
 import type { ZoomMode } from "./layoutMap.ts";
 import { ReorderCoordinator } from "./workspaceOrder.ts";
 export const MachineContext = createContext("local");
@@ -81,6 +81,7 @@ export function useMachineApi() {
     clearPane: (pane: string) => api.clearPane(pane, id),
     renameWorkspace: (workspace: string, label: string) => host.workspaces.renameWorkspace(workspace, label, id),
     moveWorkspace: (workspace: string, index: number) => host.workspaces.moveWorkspace(workspace, index, id),
+    fetchAgents: () => api.fetchAgents(id),
     fetchAgentKinds: () => api.fetchAgentKinds(id),
     fetchIntegrations: () => api.fetchIntegrations(id),
     fetchDirectories: (path: string, hidden: boolean, files = false, pane: string | null = null) => host.files.fetchDirectories(path, hidden, id, files, pane),
@@ -99,6 +100,7 @@ export function useMachineApi() {
     createTab: (request: CreateTabRequest) => host.workspaces.createTab(request, id),
     fetchSessionHistory: (workspace: string, agent: SessionHistoryAgent, pane: string | null = null) => host.workspaces.fetchSessionHistory(workspace, agent, id, pane),
     resumeSession: (request: SessionResumeRequest) => host.workspaces.resumeSession(request, id),
+    continueSession: (request: SessionContinueRequest) => host.workspaces.continueSession(request, id),
     sessionHistoryOffered: () => host.workspaces.sessionHistoryOffered(id),
     renameTab: (tab: string, label: string) => host.workspaces.renameTab(tab, label, id),
     closeTab: (tab: string) => host.workspaces.closeTab(tab, id),

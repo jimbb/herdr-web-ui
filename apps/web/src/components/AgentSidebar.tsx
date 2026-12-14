@@ -1,11 +1,12 @@
 import { machineOnline, machineSessionEnded } from "../lib/relay/pcSession.ts";
 import { memo, type RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowDownAZ, ArrowDownUp, ArrowDownZA, BellOff, ChevronDown, ChevronRight, Clock, ClockArrowDown, ClockArrowUp, Ellipsis, Hourglass, Layers, Lock, Pin, Rows3, Terminal, X } from "lucide-react";
+import { ArrowDownAZ, ArrowDownUp, ArrowDownZA, BellOff, ChevronDown, ChevronRight, Clock, ClockArrowDown, ClockArrowUp, Ellipsis, Forward, Hourglass, Layers, Lock, Pin, Rows3, Terminal, X } from "lucide-react";
 
 import type { Machine } from "../../../../packages/protocol/machines.ts";
 import { paneStorageId } from "../../../../packages/protocol/machines.ts";
 import { paneTokenValues } from "../../../../packages/protocol/pane-tokens.ts";
-import type { AgentStatus, HerdrPane, HerdrWorkspace, PaneContext, PlanSummary, TabInfo } from "../../../../packages/protocol/protocol.ts";
+import type { AgentsResponse, AgentStatus, HerdrPane, HerdrWorkspace, PaneContext, PlanSummary, TabInfo } from "../../../../packages/protocol/protocol.ts";
+import { canContinueAgent, filterContinueTargets } from "../../../../packages/protocol/continues.ts";
 import { currentAgentRowTokens, subscribeAgentRowTokens } from "../lib/agentRowTokens.ts";
 import { useT } from "../lib/i18n.ts";
 import { useAnnouncedText } from "../lib/useAnnouncedText.ts";
@@ -45,6 +46,7 @@ import { useAgentOwnMenu } from "./agentOwnMenu.ts";
 import { agentTabMenuItems, agentTabMoveItems } from "./agentTabMenu.ts";
 import { moveDestinations } from "../lib/layoutTargets.ts";
 import { RowMenu, type RowMenuItem } from "./RowMenu.tsx";
+import type { ContinueInTarget } from "./ContinueInDialog.tsx";
 import { BackgroundBadge, compactWorktreeName, ContextBadge, displayPaneTitle, onRowContextMenu, PlanBadge, StatusBadge } from "./SidebarParts.tsx";
 import "./AgentSidebar.css";
 
@@ -147,6 +149,9 @@ export interface AgentSidebarProps {
   tabActions?: Pick<AppActions, "openNewTab" | "renameTabOf" | "closeTabOf" | "moveTabToWorkspace">;
   /** a PC's layout offer: Rename tab only where its tab row renames (lib/machineContext.tsx) */
   appLayout?: ((machineId: string) => LayoutOffer) | undefined;
+  /** each PC's agents and whether it has `continues`: Continue in… on a row whose agent it can hand off */
+  continuesByMachine?: ReadonlyMap<string, AgentsResponse> | undefined;
+  onContinueIn?: ((target: ContinueInTarget) => void) | undefined;
   /** the sidebar's only list (the switch's Agents): no heading, never folded, its agents in state groups */
   alone?: boolean;
 }
@@ -420,7 +425,7 @@ const AgentItem = memo(function AgentItem({ base, agent, agentLabel, count, rowT
   </li>;
 });
 
-export function AgentSidebar({ machines: structure, selectedMachineId, selectedPaneId, stateWord, watching = false, foldRequest = null, listId: givenListId, onSelect, tabActions, appLayout, alone = false }: AgentSidebarProps) {
+export function AgentSidebar({ machines: structure, selectedMachineId, selectedPaneId, stateWord, watching = false, foldRequest = null, listId: givenListId, onSelect, tabActions, appLayout, alone = false, continuesByMachine, onContinueIn }: AgentSidebarProps) {
   const t = useT();
   const [now, setNow] = useState(() => Date.now());
   const ownListId = useId();
@@ -955,14 +960,35 @@ export function AgentSidebar({ machines: structure, selectedMachineId, selectedP
     const close: RowMenuItem = { id: "close-picked", label: t(pickCount === 1 ? "Close {n} agent" : "Close {n} agents", { n: pickCount }), icon: X, danger: true, run: () => setClosingPicks(pickedRows) };
     return [close, ...rest.map((item, index) => index === 0 ? { ...item, divider: true } : item)];
   };
+  const continueInItem = (row: AgentRow | undefined): RowMenuItem[] => {
+    if (row === undefined || !onContinueIn || watching || row.machine.view_only === true || !machineOnline(row.machine)) return [];
+    const agent = row.entry.canonicalAgent;
+    if (!agent || !canContinueAgent(agent)) return [];
+    const offer = continuesByMachine?.get(row.machine.id);
+    if (!offer?.continues || filterContinueTargets(offer.agents, agent).length === 0) return [];
+    const title = describe(row).title;
+    return [{
+      id: "continue-in",
+      label: t("Continue in…"),
+      icon: Forward,
+      run: () => onContinueIn({
+        machineId: row.machine.id,
+        workspaceId: row.entry.workspace.workspace_id,
+        paneId: row.entry.pane.pane_id,
+        session: { agent, title: title || agent, cwd: row.entry.pane.cwd ?? null },
+      }),
+    }];
+  };
   const withTabItems = (row: AgentRow | undefined, own: RowMenuItem[]): RowMenuItem[] => {
-    if (row === undefined || tabActions === undefined || !machineOnline(row.machine)) return own;
+    const continueItems = continueInItem(row).map((item) => (own.length > 0 ? { ...item, divider: true } : item));
+    const head = [...own, ...continueItems];
+    if (row === undefined || tabActions === undefined || !machineOnline(row.machine)) return head;
     const { machine, entry } = row;
     const target = { machineId: machine.id, paneId: entry.pane.pane_id };
     const tabPanes = (machine.snapshot?.panes ?? []).filter((pane) => pane.tab_id === entry.pane.tab_id);
     const tabLocked = tabPanes.some((pane) => locked.has(sidebarPinKey(machine.id, pane.pane_id)));
     const { renameTabOf, closeTabOf } = tabActions;
-    return [...own, ...agentTabMenuItems({
+    return [...head, ...agentTabMenuItems({
       // the menu closes before an item runs: the second level reopens it from the state it had, as the tab row's does
       move: moveTargets(row).length === 0 ? null : () => { if (menu) setMenu({ ...menu, workspaces: true }); },
       newTab: () => tabActions.openNewTab({ machineId: machine.id, workspaceId: entry.workspace.workspace_id }),
@@ -970,7 +996,7 @@ export function AgentSidebar({ machines: structure, selectedMachineId, selectedP
       close: closeTabOf === null || tabLocked ? null : () => closeTabOf(target),
       panes: tabPanes.length,
       watching: watching || machine.view_only === true,
-      divided: own.length > 0,
+      divided: own.length > 0 && continueItems.length === 0,
       t,
     })];
   };
