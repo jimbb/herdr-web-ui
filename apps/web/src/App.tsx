@@ -821,6 +821,8 @@ export function App() {
       ...fromMore("agent-queue").map((item) => ({ ...item, divider: false })),
       ...fromMore("alerts").map((item) => ({ ...item, divider: false })),
       { id: "settings", label: t("Settings"), icon: SettingsGlyph, divider: true, run: () => { actions.counted?.("settings", "menu"); actions.openSettings(); } },
+      // the hosted app's account line and its Sign out, as More outside the mode ends (hostedAccountItems)
+      ...fromMore("account"),
       ...fromMore("sign-out"),
     ];
     const modeAppItems: RowMenuItem[] = [...modeLeadItems, ...modeEndItems];
